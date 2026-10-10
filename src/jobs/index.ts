@@ -1,0 +1,34 @@
+import cron from "node-cron";
+import { JOBS_ENABLED, JOBS_TIMEZONE } from "../config";
+import logger from "../utils/logger";
+import { deleteExpiredSessions } from "./session-cleanup.job";
+
+// 02:00 every day, in JOBS_TIMEZONE.
+const NIGHTLY = "0 2 * * *";
+
+const NIGHTLY_JOBS: Record<string, () => Promise<unknown>> = {
+  "delete-expired-sessions": deleteExpiredSessions,
+};
+
+/** Runs every nightly job once, in order, isolating failures. Exported so it
+ * can be triggered manually (a script, a REPL, a future admin endpoint). */
+export async function runNightlyJobs() {
+  for (const [name, run] of Object.entries(NIGHTLY_JOBS)) {
+    const startedAt = Date.now();
+    try {
+      const result = await run();
+      logger.info(`[jobs] ${name} ok in ${Date.now() - startedAt}ms — ${JSON.stringify(result)}`);
+    } catch (error) {
+      logger.error(`[jobs] ${name} failed: ${(error as Error).message}`);
+    }
+  }
+}
+
+export default function startJobs() {
+  if (!JOBS_ENABLED) {
+    logger.info("[jobs] disabled (JOBS_ENABLED=false)");
+    return;
+  }
+  cron.schedule(NIGHTLY, () => void runNightlyJobs(), { timezone: JOBS_TIMEZONE });
+  logger.info(`[jobs] nightly jobs scheduled — 02:00 ${JOBS_TIMEZONE}`);
+}

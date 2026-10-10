@@ -1,0 +1,90 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// ADMIN: the store owner/manager — manages employees and everything else.
+/// EMPLOYEE: day-to-day staff at the register.
+enum Role {
+  ADMIN
+  EMPLOYEE
+}
+
+/// INVITED: created by an admin, hasn't set a password or signed in with
+/// Google yet. ACTIVE: can sign in. DISABLED: blocked by an admin; all of
+/// their sessions are revoked. There is no hard delete — sales and other
+/// records keep pointing at the user.
+enum UserStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+enum AuthProvider {
+  LOCAL
+  GOOGLE
+}
+
+/// There is no self-registration: every User is created by an admin (or the
+/// seed script, for the first admin). [email] is always stored lowercase.
+model User {
+  id          String     @id @default(cuid())
+  email       String     @unique
+  name        String
+  role        Role       @default(EMPLOYEE)
+  status      UserStatus @default(INVITED)
+  lastLoginAt DateTime?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  auths    UserAuth[]
+  sessions UserSession[]
+}
+
+/// One row per way a user can sign in. LOCAL carries [passwordHash]; GOOGLE
+/// carries the Google account's `sub` claim in [providerAccountId]. Google
+/// sign-in only ever links to an existing User — it never creates one.
+model UserAuth {
+  id                String       @id @default(cuid())
+  userId            String
+  provider          AuthProvider
+  providerAccountId String?
+  passwordHash      String?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, provider])
+  @@unique([provider, providerAccountId])
+}
+
+/// One signed-in device. [tokenHash] is the SHA-256 of the refresh JWT — the
+/// raw token only ever lives in the browser's httpOnly cookie. On refresh the
+/// row is marked [replacedAt] (not deleted) so a replay of the old token can
+/// be recognized as theft; rows are removed once past [expiresAt].
+model UserSession {
+  id         String    @id @default(cuid())
+  userId     String
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  replacedAt DateTime?
+  userAgent  String?
+  ip         String?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
