@@ -1,6 +1,12 @@
 import express from "express";
 import authRoute from "./auth.route";
 import adminRoute from "./admin.route";
+import { categoryRoute, productRoute, unitRoute } from "./catalog.route";
+import inventoryRoute from "./inventory.route";
+import settingsRoute from "./settings.route";
+import uploadRoute from "./upload.route";
+import saleRoute from "./sale.route";
+import analyticsRoute from "./analytics.route";
 
 const router = express.Router();
 
@@ -12,5 +18,13 @@ router.get("/v1", (_, res) => {
 
 router.use("/auth", authRoute);
 router.use("/admin", adminRoute);
+router.use("/units", unitRoute);
+router.use("/categories", categoryRoute);
+router.use("/products", productRoute);
+router.use("/inventory", inventoryRoute);
+router.use("/settings", settingsRoute);
+router.use("/uploads", uploadRoute);
+router.use("/sales", saleRoute);
+router.use("/analytics", analyticsRoute);
 
 export default router;

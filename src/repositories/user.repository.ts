@@ -1,5 +1,5 @@
 import prisma from "../utils/prisma";
-import type { AuthProvider, Prisma, Role, UserStatus } from "../generated/prisma/client";
+import type { AuthProvider, Permission, Prisma, Role, UserStatus } from "../generated/prisma/client";
 
 const withAuths = { auths: true } satisfies Prisma.UserInclude;
 
@@ -10,6 +10,7 @@ const publicFields = {
   name: true,
   role: true,
   status: true,
+  permissions: true,
   lastLoginAt: true,
   createdAt: true,
   updatedAt: true,
@@ -90,7 +91,10 @@ export default class UserRepo {
     });
   }
 
-  static async update(id: string, data: { name?: string; role?: Role; status?: UserStatus }) {
+  static async update(
+    id: string,
+    data: { name?: string; role?: Role; status?: UserStatus; permissions?: Permission[] },
+  ) {
     return prisma.user.update({ where: { id }, data, include: withAuths });
   }
 

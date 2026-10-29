@@ -8,15 +8,15 @@ import { sendEmail } from "../utils/mailer";
 import ApiError from "../utils/api-error.util";
 import logger from "../utils/logger";
 import { isDev, WEB_APP_URL } from "../config";
-import type { Role, User, UserStatus } from "../generated/prisma/client";
+import PermissionUtil from "../utils/permission.util";
+import type { Permission, Role, User, UserStatus } from "../generated/prisma/client";
 
-const PAGE_SIZE = 20;
 const NOT_FOUND = "Employee not found.";
 
 export default class EmployeeService {
-  static async list(params: { page: number; search?: string; role?: Role; status?: UserStatus }) {
-    const { items, total } = await UserRepo.listPaginated({ ...params, pageSize: PAGE_SIZE });
-    return { items, total, page: params.page, pageSize: PAGE_SIZE };
+  static async list(params: { page: number; pageSize: number; search?: string; role?: Role; status?: UserStatus }) {
+    const { items, total } = await UserRepo.listPaginated(params);
+    return { items, total, page: params.page, pageSize: params.pageSize };
   }
 
   /** Creates an INVITED account and emails them a set-password link. */
@@ -38,7 +38,11 @@ export default class EmployeeService {
     return { inviteSent: await this.sendInvite(user) };
   }
 
-  static async update(actingAdminId: string, id: string, input: { name?: string; role?: Role }) {
+  static async update(
+    actingAdminId: string,
+    id: string,
+    input: { name?: string; role?: Role; permissions?: Permission[] },
+  ) {
     const user = await UserRepo.findById(id);
     if (!user) throw new ApiError(404, NOT_FOUND);
 
@@ -48,9 +52,12 @@ export default class EmployeeService {
       await this.assertNotLastActiveAdmin(user);
     }
 
-    await UserRepo.update(id, { name: input.name?.trim(), role: input.role });
-    // Old access tokens still carry the old role; make them sign in again.
-    if (roleChanged) await AuthService.revokeAll(id);
+    const permissionsChanged =
+      input.permissions !== undefined && !PermissionUtil.sameSet(input.permissions, user.permissions);
+
+    await UserRepo.update(id, { name: input.name?.trim(), role: input.role, permissions: input.permissions });
+    // Old access tokens still carry the old role and permissions; make them sign in again.
+    if (roleChanged || permissionsChanged) await AuthService.revokeAll(id);
 
     return UserRepo.findPublicById(id);
   }
