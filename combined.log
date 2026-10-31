@@ -104,3 +104,21 @@
 {"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-10-31T03:37:34.555Z"}
 {"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-10-31T03:38:03.842Z"}
 {"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-10-31T03:38:18.380Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-10-31T04:25:58.786Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-10-31T04:26:31.745Z"}
+{"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-10-31T04:26:44.011Z"}
+{"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-10-31T04:26:57.552Z"}
+{"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-10-31T04:27:45.864Z"}
+{"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-10-31T04:27:59.009Z"}
+{"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-10-31T04:28:45.740Z"}
+{"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-10-31T04:28:57.621Z"}
+{"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-10-31T04:29:46.081Z"}
+{"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-10-31T04:29:56.781Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-10-31T04:30:44.935Z"}
+{"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-10-31T04:33:35.668Z"}
+{"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-10-31T04:33:48.893Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-10-31T04:51:07.538Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-10-31T04:53:25.559Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-10-31T04:54:57.191Z"}
+{"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-10-31T04:55:35.982Z"}
+{"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-10-31T04:55:48.637Z"}

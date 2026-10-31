@@ -44,14 +44,8 @@ export const R2_ENDPOINT = process.env.R2_ENDPOINT || (R2_ACCOUNT_ID && `https:/
 // local development. Products store only the object key; responses join the two.
 export const R2_PUBLIC_BASE_URL = (process.env.R2_PUBLIC_BASE_URL || "").replace(/\/+$/, "");
 
-// Store setting: may stock go below zero (sell or adjust past what's on hand)?
-// Off by default; an admin can still override a single adjustment.
-export const ALLOW_NEGATIVE_STOCK = process.env.ALLOW_NEGATIVE_STOCK === "true";
-
-// Store setting: is the store VAT-registered? Prices always include VAT; when
-// on, sales record VATable sales / 12% VAT / VAT-exempt amounts and Senior/PWD
-// items have VAT removed before their discount. Off by default.
-export const VAT_REGISTERED = process.env.VAT_REGISTERED === "true";
+// The store's setup (VAT-registered, stock below zero) isn't configured here:
+// it's in the database, changed by admins in Settings (see SettingsService).
 
 // The store's time zone: what "today" and "8 AM" mean in sales reports.
 export const STORE_TIMEZONE = process.env.STORE_TIMEZONE || "Asia/Manila";

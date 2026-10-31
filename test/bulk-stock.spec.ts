@@ -38,6 +38,7 @@ describe("Receiving deliveries and counting stock", () => {
   describe("with a database", function () {
     before(async function () {
       if (!hasTestDatabase()) return this.skip();
+      this.timeout(20000);
       await resetDatabase([
         { id: "admin-1", role: "ADMIN" },
         { id: "emp-1", role: "EMPLOYEE" },

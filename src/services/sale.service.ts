@@ -5,7 +5,7 @@ import StockRepo from "../repositories/stock.repository";
 import QuantityUtil from "../utils/quantity.util";
 import ApiError from "../utils/api-error.util";
 import { priceSale, settlePayments, type OrderDiscountInput } from "../utils/sale-pricing.util";
-import { ALLOW_NEGATIVE_STOCK, VAT_REGISTERED } from "../config";
+import SettingsService from "./settings.service";
 import { Prisma, type PaymentMethod, type SaleStatus, type SpecialDiscountType } from "../generated/prisma/client";
 
 const NOT_FOUND = "Sale not found.";
@@ -43,6 +43,9 @@ export default class SaleService {
       if (earlier) return this.toSale(earlier, viewer);
     }
 
+    // How the store sells, read once: this whole sale follows it even if an admin changes it meanwhile.
+    const setup = await SettingsService.setup();
+
     const variants = await SaleRepo.findVariantsForSale([...new Set(input.items.map((i) => i.variantId))]);
     const lines = input.items.map((item) => {
       const variant = variants.find((v) => v.id === item.variantId);
@@ -71,7 +74,7 @@ export default class SaleService {
         special: item.special,
       })),
       input.orderDiscount,
-      VAT_REGISTERED,
+      setup.vatRegistered,
     );
     const { amountPaid, change } = settlePayments(priced.total, input.payments);
 
@@ -101,7 +104,7 @@ export default class SaleService {
           lessVat: priced.lessVat,
           discountTotal: priced.discountTotal,
           total: priced.total,
-          vatRegistered: VAT_REGISTERED,
+          vatRegistered: setup.vatRegistered,
           vatableSales: priced.vatableSales,
           vatAmount: priced.vatAmount,
           vatExemptSales: priced.vatExemptSales,
@@ -137,7 +140,7 @@ export default class SaleService {
           payments: { create: input.payments },
         });
 
-        await this.moveStock(tx, viewer.id, location.id, sale.id, [...stockChanges.values()], "SALE", null);
+        await this.moveStock(tx, viewer.id, location.id, sale.id, [...stockChanges.values()], "SALE", null, setup.allowNegativeStock);
         return sale.id;
       });
 
@@ -297,12 +300,14 @@ export default class SaleService {
     changes: StockChange[],
     type: "SALE" | "RETURN",
     reason: string | null,
+    /** The store's setup, read once at checkout. Returns only add stock, so they never need it. */
+    allowNegativeStock = false,
   ) {
     for (const change of [...changes].sort((a, b) => a.variantId.localeCompare(b.variantId))) {
       const onHand = await StockRepo.lockLevel(tx, change.variantId, locationId);
       const delta = type === "SALE" ? change.quantity.neg() : change.quantity;
       const balance = onHand.plus(delta);
-      if (type === "SALE" && balance.lt(0) && !ALLOW_NEGATIVE_STOCK) {
+      if (type === "SALE" && balance.lt(0) && !allowNegativeStock) {
         const left = QuantityUtil.format(Prisma.Decimal.max(onHand, ZERO), change.precision);
         throw new ApiError(409, `Only ${left} ${change.symbol} of ${change.label} left.`);
       }

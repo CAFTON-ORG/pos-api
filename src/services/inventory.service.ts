@@ -6,7 +6,7 @@ import StockLocationRepo from "../repositories/stock-location.repository";
 import StockRepo from "../repositories/stock.repository";
 import QuantityUtil from "../utils/quantity.util";
 import ApiError from "../utils/api-error.util";
-import { ALLOW_NEGATIVE_STOCK } from "../config";
+import SettingsService from "./settings.service";
 import { Prisma, type StockMovementType } from "../generated/prisma/client";
 import type { CatalogViewer } from "./product.service";
 
@@ -121,6 +121,9 @@ export default class InventoryService {
       entered = QuantityUtil.parse(input.quantity, unit, "Quantity", { allowNegative: true });
     }
 
+    // How the store sells, read once for this change.
+    const { allowNegativeStock } = await SettingsService.setup();
+
     return this.record(viewer, variant, async (_tx, onHand) => {
       const delta = input.type === "COUNT" ? entered.minus(onHand) : input.type === "WASTE" ? entered.neg() : entered;
       if (delta.isZero()) {
@@ -130,7 +133,7 @@ export default class InventoryService {
         );
       }
 
-      const approvedById = this.assertCanGoTo(viewer, onHand.plus(delta), onHand, unit, input.override);
+      const approvedById = this.assertCanGoTo(viewer, onHand.plus(delta), onHand, unit, input.override, allowNegativeStock);
       return { type: input.type, delta, unitCost: null, reason: input.reason, approvedById };
     });
   }
@@ -185,8 +188,9 @@ export default class InventoryService {
     onHand: Prisma.Decimal,
     unit: Unit,
     override: boolean,
+    allowNegativeStock: boolean,
   ): string | null {
-    if (balance.gte(0) || ALLOW_NEGATIVE_STOCK) return null;
+    if (balance.gte(0) || allowNegativeStock) return null;
     if (override && viewer.isAdmin) return viewer.id;
     const left = QuantityUtil.format(Prisma.Decimal.max(onHand, ZERO), unit.precision);
     throw new ApiError(409, `Only ${left} ${unit.symbol} left.`);

@@ -3,10 +3,8 @@
 process.env.ACCESS_TOKEN_SECRET ||= "test-access-secret";
 process.env.REFRESH_TOKEN_SECRET ||= "test-refresh-secret";
 process.env.JOBS_ENABLED = "false";
-// Store settings the specs assume, whatever .env says. VAT math is covered by
-// sale-pricing.spec.ts, which passes the setting in directly.
-process.env.VAT_REGISTERED = "false";
-process.env.ALLOW_NEGATIVE_STOCK = "false";
+// The store's setup (VAT, stock below zero) is in the database: a fresh test database has both off,
+// and store-setup.spec.ts turns them on through the API. VAT math is in sale-pricing.spec.ts.
 
 // Specs that need Postgres run only against TEST_DATABASE_URL (they wipe the
 // catalog and users), never the dev database in DATABASE_URL. Without it they

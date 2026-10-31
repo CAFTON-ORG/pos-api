@@ -174,10 +174,10 @@ Money is whole centavos (`14500` = ₱145.00). Quantities are strings at the uni
 Checkout body: `{ clientRequestId?, items: [{ variantId, quantity, lineDiscount?, special? }], orderDiscount?: { type: AMOUNT|PERCENT, value, reason }, specialDiscount?: { type: SENIOR|PWD, idNumber, name }, payments: [{ method: CASH|GCASH|CARD|OTHER, amount, reference? }] }`.
 
 - **Prices come from the catalog**; the register only sends items and quantities.
-- Each tracked item is **locked** and taken out of stock with a `SALE` movement in the same transaction as the sale. Selling more than is on hand returns `409 "Only 2 pc of Bread left."`, unless `ALLOW_NEGATIVE_STOCK=true`.
+- Each tracked item is **locked** and taken out of stock with a `SALE` movement in the same transaction as the sale. Selling more than is on hand returns `409 "Only 2 pc of Bread left."`, unless the store allows stock below zero (Settings → Store setup).
 - **`clientRequestId`** (a UUID per checkout) makes a retried or double-clicked checkout return the first sale instead of charging twice.
 - Only cash may exceed the total; the difference is `change`. GCash, card and other payments are exact. A short payment returns `400 "₱100.00 is still owed."`.
-- **Senior/PWD** items (`special: true`) need `specialDiscount`. With `VAT_REGISTERED=true` the 12% VAT comes off first (`lessVat`), then 20%. They can't carry another discount, and a sale with one can't have an order discount.
+- **Senior/PWD** items (`special: true`) need `specialDiscount`. When the store is VAT-registered (Settings → Store setup) the 12% VAT comes off first (`lessVat`), then 20%. They can't carry another discount, and a sale with one can't have an order discount.
 - Totals always add up: `total = subtotal − lessVat − discountTotal`, and when VAT-registered, `total = vatableSales + vatAmount + vatExemptSales`.
 - **Void** (no refunds yet) and **refund** (any quantity of any items, repeatedly) put stock back with `RETURN` movements. A refund pays back each item's share of what was actually paid; the last of an item gets whatever remains, so refunds always add up to the line exactly.
 
@@ -214,9 +214,13 @@ A nightly job deletes Files nothing uses after 24 hours, object and row together
 | POST | `/api/inventory/variants/:id/adjust` (`type: ADJUSTMENT\|WASTE`, `quantity` · or `type: COUNT`, `countedQty` · `reason`, `override?`) | `INVENTORY_ADJUST` |
 | POST | `/api/inventory/receipts` (`reference?`, `note?`, `lines: [{ variantId, quantity, unitCost? }]`, max 200) | `INVENTORY_RESTOCK` |
 | POST | `/api/inventory/counts` (`reason`, `lines: [{ variantId, countedQty }]`, max 500) | `INVENTORY_ADJUST` |
-| GET | `/api/settings` (`allowNegativeStock`, `vatRegistered`) | signed in |
+| GET | `/api/settings` (`allowNegativeStock`, `vatRegistered`, who last changed them, and the store's details) | signed in |
+| PATCH | `/api/settings/store` (any of the details; `expectedUpdatedAt` refuses a save from an outdated copy with 409) | admin |
+| PATCH | `/api/settings/setup` (`vatRegistered`, `allowNegativeStock`; from the next sale on, past sales unchanged) | admin |
 
-Admins pass every permission. Each change locks the item's stock row and writes the movement and the new level in one transaction, so concurrent changes queue instead of overwriting each other. The list puts out-of-stock items first, then low ones, unless sorted otherwise (`value` needs `COST_VIEW`; without it the default order is used). Stock can't go below zero (`409 "Only 3 pc left."`) unless `ALLOW_NEGATIVE_STOCK=true`, or an admin sends `override: true`, which records them as approver. A restock's `unitCost` becomes the item's cost, if the caller can see costs. History is paged, newest first.
+Admins pass every permission. Each change locks the item's stock row and writes the movement and the new level in one transaction, so concurrent changes queue instead of overwriting each other. The list puts out-of-stock items first, then low ones, unless sorted otherwise (`value` needs `COST_VIEW`; without it the default order is used). Stock can't go below zero (`409 "Only 3 pc left."`) unless the store allows it (Settings → Store setup), or an admin sends `override: true`, which records them as approver. A restock's `unitCost` becomes the item's cost, if the caller can see costs. History is paged, newest first.
+
+**Store setup** (VAT-registered, stock below zero) is kept in the database and changed by admins in Settings; both start off. It used to come from `VAT_REGISTERED` / `ALLOW_NEGATIVE_STOCK` in `.env`, which are no longer read: after upgrading, an install that had either on turns it on again in Settings → Store setup.
 
 **Receiving a delivery** (`/receipts`) and **counting stock** (`/counts`) change many items in one transaction, locking rows in variant-id order (the same as checkout, so they can't deadlock with a sale). All or nothing: a bad line (missing, listed twice, untracked, archived, wrong precision) fails the whole request with a message naming it, e.g. `"Line 2 (Old): this item is archived."`. A receipt writes one RESTOCK per line with the reference as the reason. A count works out each difference against what's on hand **when saved**, so sales during the count aren't lost, and records a COUNT only where it differs. It returns `{ adjusted, lines: [{ variantId, before, counted, difference }] }`.
 

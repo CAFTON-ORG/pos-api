@@ -70,6 +70,8 @@ model User {
   salesRung              Sale[]          @relation("SaleCashier")
   salesVoided            Sale[]          @relation("SaleVoidedBy")
   refundsMade            Refund[]
+  storeDetailsChanged    StoreProfile[]  @relation("StoreDetailsUpdatedBy")
+  storeSetupChanged      StoreProfile[]  @relation("StoreSetupUpdatedBy")
 }
 
 // ─── Files ──────────────────────────────────────────────────────────────────
@@ -103,7 +105,7 @@ model File {
   createdAt    DateTime    @default(now())
   uploadedAt   DateTime?
 
-  uploadedBy User     @relation(fields: [uploadedById], references: [id])
+  uploadedBy User          @relation(fields: [uploadedById], references: [id])
   product    Product?
   storeLogo  StoreProfile?
 
@@ -468,16 +470,49 @@ model RefundItem {
 /// it. Until it exists the API falls back to defaults, so nothing breaks
 /// before the seed or an admin fills it in. [receiptHeader] is extra lines
 /// under the address (branch, opening hours); [logoFile] prints above the name.
+///
+/// The BIR registration details are whatever the store's registration says
+/// its invoices must show, as the store types them: [invoiceTitle] (e.g.
+/// "SALES INVOICE"), the machine's [machineId] (MIN) and [serialNo] at the
+/// top, [ptuNo] / [ptuDateIssued] and the POS [providerDetails] (name, TIN,
+/// accreditation) at the bottom, and a closing [invoiceNotice]. Each prints
+/// only when set. [showZeroRated] keeps the "Zero-Rated Sales" line on VAT
+/// receipts even though the store never has any.
 model StoreProfile {
-  id            Int      @id @default(1)
-  name          String
-  address       String?
-  tin           String?
-  phone         String?
-  receiptHeader String?
-  receiptFooter String?
-  logoFileId    String?  @unique
-  updatedAt     DateTime @updatedAt
+  id               Int       @id @default(1)
+  name             String
+  address          String?
+  tin              String?
+  phone            String?
+  receiptHeader    String?
+  receiptFooter    String?
+  logoFileId       String?   @unique
+  invoiceTitle     String?
+  machineId        String?
+  serialNo         String?
+  ptuNo            String?
+  ptuDateIssued    String?
+  providerDetails  String?
+  invoiceNotice    String?
+  showZeroRated    Boolean   @default(true)
+  updatedAt        DateTime  @updatedAt
+  /// When and by whom the details above were last saved (not the setup
+  /// below, which has its own): what the Settings page shows, and what a
+  /// save checks against so two admins can't silently overwrite each other.
+  detailsUpdatedAt DateTime?
+  updatedById      String?
 
-  logoFile File? @relation(fields: [logoFileId], references: [id], onDelete: SetNull)
+  /// Store setup: how the store sells. Changed by admins in Settings (never in
+  /// the server's environment). VAT on: sales record VATable sales / 12% VAT /
+  /// VAT-exempt amounts, and Senior/PWD items have VAT removed before their
+  /// discount. Each sale keeps its own copy, so changing it never rewrites past
+  /// sales. Negative stock on: sales and adjustments may go below what's on hand.
+  vatRegistered      Boolean   @default(false)
+  allowNegativeStock Boolean   @default(false)
+  setupUpdatedAt     DateTime?
+  setupUpdatedById   String?
+
+  logoFile       File? @relation(fields: [logoFileId], references: [id], onDelete: SetNull)
+  updatedBy      User? @relation("StoreDetailsUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  setupUpdatedBy User? @relation("StoreSetupUpdatedBy", fields: [setupUpdatedById], references: [id], onDelete: SetNull)
 }
