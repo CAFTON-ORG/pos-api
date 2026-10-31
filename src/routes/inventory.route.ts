@@ -12,5 +12,7 @@ router.get("/", requirePermission("INVENTORY_VIEW"), InventoryCtrl.list);
 router.get("/variants/:id/movements", requirePermission("INVENTORY_VIEW"), InventoryCtrl.movements);
 router.post("/variants/:id/restock", requirePermission("INVENTORY_RESTOCK"), InventoryCtrl.restock);
 router.post("/variants/:id/adjust", requirePermission("INVENTORY_ADJUST"), InventoryCtrl.adjust);
+router.post("/receipts", requirePermission("INVENTORY_RESTOCK"), InventoryCtrl.receive);
+router.post("/counts", requirePermission("INVENTORY_ADJUST"), InventoryCtrl.count);
 
 export default router;

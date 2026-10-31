@@ -20,6 +20,9 @@ categoryRoute.patch("/:id", requireRole("ADMIN"), CatalogCtrl.updateCategory);
 export const productRoute = express.Router();
 productRoute.use(validSession);
 productRoute.get("/", ProductCtrl.list);
+// Before /:id, so "pinned" isn't read as a product id.
+productRoute.get("/pinned", ProductCtrl.listPinned);
+productRoute.put("/pinned", requireRole("ADMIN"), ProductCtrl.setPinned);
 productRoute.get("/:id", ProductCtrl.get);
 productRoute.post("/", requireRole("ADMIN"), ProductCtrl.create);
 productRoute.put("/:id", requireRole("ADMIN"), ProductCtrl.update);

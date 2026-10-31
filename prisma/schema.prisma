@@ -198,6 +198,8 @@ model Category {
 /// What a customer recognizes ("Iced Coffee"). Price, codes and stock live on
 /// its variants ("12 oz", "16 oz"); a product with one size has one variant.
 /// Its photo is a File; [imageFileId] is unique, so two products can't share one.
+/// [pinnedOrder] puts it among the Register's quick keys, in that position
+/// (0 first); null when it isn't one. Archiving a product unpins it.
 model Product {
   id          String        @id @default(cuid())
   name        String
@@ -205,6 +207,7 @@ model Product {
   categoryId  String?
   imageFileId String?       @unique
   status      CatalogStatus @default(ACTIVE)
+  pinnedOrder Int?
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
@@ -214,6 +217,7 @@ model Product {
 
   @@index([categoryId])
   @@index([status, name])
+  @@index([pinnedOrder])
 }
 
 /// One sellable item. [sku] is always stored uppercase so uniqueness is

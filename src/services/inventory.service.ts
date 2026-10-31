@@ -1,5 +1,5 @@
 import prisma from "../utils/prisma";
-import InventoryRepo, { InventoryFilter, TrackedItem } from "../repositories/inventory.repository";
+import InventoryRepo, { InventoryFilter, InventorySort, TrackedItem } from "../repositories/inventory.repository";
 import type { Page } from "../utils/pagination.util";
 import ProductRepo from "../repositories/product.repository";
 import StockLocationRepo from "../repositories/stock-location.repository";
@@ -16,6 +16,16 @@ export type InventoryViewer = CatalogViewer & { isAdmin: boolean };
 export type { InventoryFilter };
 
 export type RestockInput = { quantity: string; unitCost: number | null; reason: string | null };
+
+/** A delivery: many restocks saved together. `reference` is e.g. the DR or invoice no. */
+export type ReceiptInput = {
+  reference: string | null;
+  note: string | null;
+  lines: { variantId: string; quantity: string; unitCost: number | null }[];
+};
+
+/** A physical count of many items, saved together. */
+export type CountInput = { reason: string; lines: { variantId: string; countedQty: string }[] };
 
 /** `override`: an admin letting this one change take stock below zero. */
 export type AdjustmentInput =
@@ -39,12 +49,24 @@ export default class InventoryService {
     return { ...counts, ...(viewer.canViewCost && { stockValue }) };
   }
 
-  /** One page of tracked stock, most urgent first (see InventoryRepo.listTracked). */
+  /** One page of tracked stock, most urgent first unless sorted otherwise (see InventoryRepo.listTracked). */
   static async list(
     viewer: InventoryViewer,
-    params: { page: number; pageSize: number; search?: string; categoryId?: string; filter: InventoryFilter },
+    params: {
+      page: number;
+      pageSize: number;
+      search?: string;
+      categoryId?: string;
+      filter: InventoryFilter;
+      sort: InventorySort;
+      dir: "asc" | "desc";
+    },
   ) {
-    const { items, total } = await InventoryRepo.listTracked(params);
+    // Ordering by stock value would hint at costs, so without COST_VIEW it's the default order (direction too).
+    const hideCost = params.sort === "value" && !viewer.canViewCost;
+    const { items, total } = await InventoryRepo.listTracked(
+      hideCost ? { ...params, sort: "urgency", dir: "asc" } : params,
+    );
     return { items: items.map((item) => this.toRow(item, viewer)), total, page: params.page, pageSize: params.pageSize };
   }
 
@@ -168,6 +190,149 @@ export default class InventoryService {
     if (override && viewer.isAdmin) return viewer.id;
     const left = QuantityUtil.format(Prisma.Decimal.max(onHand, ZERO), unit.precision);
     throw new ApiError(409, `Only ${left} ${unit.symbol} left.`);
+  }
+
+  /**
+   * Receives a delivery: one RESTOCK per line, all in one transaction. With
+   * COST_VIEW each line's unit cost becomes the item's cost, as a single
+   * restock does. Any bad line fails the whole delivery, naming the line.
+   */
+  static async receive(viewer: InventoryViewer, input: ReceiptInput) {
+    const variants = await this.stockableLines(input.lines.map((l) => l.variantId));
+    const reason = [input.reference && `Delivery ${input.reference}`, input.note].filter(Boolean).join(" · ") || "Delivery";
+
+    const lines = input.lines.map((line, i) => {
+      const { variant, label } = variants[i];
+      const quantity = QuantityUtil.parse(line.quantity, variant.unit, label);
+      if (quantity.lte(0)) throw new ApiError(400, `${label}: quantity must be more than zero.`);
+      return { variant, quantity, unitCost: viewer.canViewCost ? line.unitCost : null };
+    });
+
+    const results = await this.recordMany(
+      viewer,
+      lines.map(({ variant, quantity, unitCost }) => ({
+        variant,
+        decide: async (tx: Prisma.TransactionClient) => {
+          if (unitCost !== null) await ProductRepo.setVariantCost(tx, variant.id, unitCost);
+          return { type: "RESTOCK" as const, delta: quantity, unitCost, reason };
+        },
+      })),
+    );
+
+    return {
+      lines: results.map((r) => ({
+        variantId: r.variantId,
+        quantity: QuantityUtil.format(r.after.minus(r.before), r.precision),
+        balance: QuantityUtil.format(r.after, r.precision),
+      })),
+    };
+  }
+
+  /**
+   * Records a stock count: for each line the difference is what was counted
+   * minus what's on hand *when this is saved* (sales during the count are not
+   * lost), and only real differences become COUNT movements.
+   */
+  static async count(viewer: InventoryViewer, input: CountInput) {
+    const variants = await this.stockableLines(input.lines.map((l) => l.variantId));
+    const lines = input.lines.map((line, i) => {
+      const { variant, label } = variants[i];
+      return { variant, counted: QuantityUtil.parse(line.countedQty, variant.unit, label) };
+    });
+
+    const results = await this.recordMany(
+      viewer,
+      lines.map(({ variant, counted }) => ({
+        variant,
+        decide: async (_tx: Prisma.TransactionClient, onHand: Prisma.Decimal) => {
+          const delta = counted.minus(onHand);
+          return delta.isZero() ? null : { type: "COUNT" as const, delta, unitCost: null, reason: input.reason };
+        },
+      })),
+    );
+
+    return {
+      adjusted: results.filter((r) => !r.after.eq(r.before)).length,
+      lines: results.map((r) => ({
+        variantId: r.variantId,
+        before: QuantityUtil.format(r.before, r.precision),
+        counted: QuantityUtil.format(r.after, r.precision),
+        difference: QuantityUtil.format(r.after.minus(r.before), r.precision),
+      })),
+    };
+  }
+
+  /**
+   * Validates the variants of a multi-line change, in order: each must exist,
+   * be listed once, track stock and be active. Errors name the line.
+   */
+  private static async stockableLines(ids: string[]) {
+    const found = new Map((await InventoryRepo.findVariants([...new Set(ids)])).map((v) => [v.id, v]));
+    const seen = new Set<string>();
+    return ids.map((id, i) => {
+      const variant = found.get(id);
+      if (!variant) throw new ApiError(400, `Line ${i + 1}: that item no longer exists.`);
+      const label = `Line ${i + 1} (${variant.name === "Regular" ? variant.product.name : `${variant.product.name} ${variant.name}`})`;
+      if (seen.has(id)) throw new ApiError(400, `${label}: listed more than once.`);
+      seen.add(id);
+      if (!variant.trackStock) throw new ApiError(400, `${label}: stock isn't tracked for this item.`);
+      if (variant.status !== "ACTIVE" || variant.product.status !== "ACTIVE") {
+        throw new ApiError(400, `${label}: this item is archived.`);
+      }
+      return { variant, label };
+    });
+  }
+
+  /**
+   * Many stock changes in one transaction. Rows are locked in variant-id order
+   * — the same order checkout uses — so a delivery or count and a sale can't
+   * deadlock. `decide` sees what's on hand once locked; returning null records
+   * nothing for that line. Results come back in the order given.
+   */
+  private static async recordMany(
+    viewer: InventoryViewer,
+    items: {
+      variant: { id: string; unit: Unit };
+      decide: (tx: Prisma.TransactionClient, onHand: Prisma.Decimal) => Promise<Change | null>;
+    }[],
+  ) {
+    const results = await prisma.$transaction(
+      async (tx) => {
+        const location = await StockLocationRepo.findDefault(tx);
+        const byId = new Map<string, { before: Prisma.Decimal; after: Prisma.Decimal }>();
+
+        for (const item of [...items].sort((a, b) => a.variant.id.localeCompare(b.variant.id))) {
+          const onHand = await StockRepo.lockLevel(tx, item.variant.id, location.id);
+          const change = await item.decide(tx, onHand);
+          if (!change) {
+            byId.set(item.variant.id, { before: onHand, after: onHand });
+            continue;
+          }
+          const balance = onHand.plus(change.delta);
+          await StockRepo.setLevel(tx, item.variant.id, location.id, balance);
+          await StockRepo.createMovement(tx, {
+            variantId: item.variant.id,
+            locationId: location.id,
+            type: change.type,
+            quantity: change.delta,
+            balance,
+            unitCost: change.unitCost,
+            reason: change.reason,
+            createdById: viewer.id,
+          });
+          byId.set(item.variant.id, { before: onHand, after: balance });
+        }
+        return byId;
+      },
+      // A few hundred lines take longer than the default 5 seconds.
+      { timeout: 30_000 },
+    );
+
+    return items.map((item) => ({
+      variantId: item.variant.id,
+      precision: item.variant.unit.precision,
+      ...results.get(item.variant.id)!,
+    }));
   }
 
   private static async stockableVariant(id: string) {

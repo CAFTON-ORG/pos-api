@@ -1,5 +1,5 @@
 import prisma from "../utils/prisma";
-import ProductRepo, { ProductDetail } from "../repositories/product.repository";
+import ProductRepo, { ProductDetail, type ProductSort, type SortDir } from "../repositories/product.repository";
 import UnitRepo from "../repositories/unit.repository";
 import CategoryRepo from "../repositories/category.repository";
 import FileRepo from "../repositories/file.repository";
@@ -59,7 +59,15 @@ type PreparedVariant = {
 export default class ProductService {
   static async list(
     viewer: CatalogViewer,
-    params: { page: number; pageSize: number; search?: string; categoryId?: string; status: CatalogStatus },
+    params: {
+      page: number;
+      pageSize: number;
+      search?: string;
+      categoryId?: string;
+      status: CatalogStatus;
+      sort: ProductSort;
+      dir: SortDir;
+    },
   ) {
     const { items, total } = await ProductRepo.listPaginated(params);
     return { items: items.map((p) => this.toProduct(p, viewer)), total, page: params.page, pageSize: params.pageSize };
@@ -140,6 +148,22 @@ export default class ProductService {
   static async setStatus(viewer: CatalogViewer, id: string, status: CatalogStatus) {
     if (!(await ProductRepo.findById(id))) throw new ApiError(404, NOT_FOUND);
     return this.toProduct(await ProductRepo.setStatus(id, status), viewer);
+  }
+
+  /** The Register's quick keys, in order. */
+  static async listPinned(viewer: CatalogViewer) {
+    return (await ProductRepo.listPinned()).map((p) => this.toProduct(p, viewer));
+  }
+
+  /** Sets the quick keys: these products, in this order. Every one must be active. */
+  static async setPinned(viewer: CatalogViewer, ids: string[]) {
+    const products = await ProductRepo.findStatuses(ids);
+    if (products.length !== ids.length) throw new ApiError(400, "One of those products doesn't exist.");
+    const archived = products.find((p) => p.status !== "ACTIVE");
+    if (archived) throw new ApiError(400, `${archived.name} is archived, so it can't be on the Register.`);
+
+    await prisma.$transaction((tx) => ProductRepo.setPinned(tx, ids));
+    return this.listPinned(viewer);
   }
 
   /**
@@ -315,6 +339,8 @@ export default class ProductService {
       name: product.name,
       description: product.description,
       status: product.status,
+      // Position among the Register's quick keys; null when it isn't one.
+      pinnedOrder: product.pinnedOrder,
       category: product.category,
       // The id is what a PUT sends back to keep the photo; the URL is for showing it.
       imageFileId: product.imageFileId,

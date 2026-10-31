@@ -152,7 +152,7 @@ Money is whole centavos (`14500` = ₱145.00). Quantities are strings at the uni
 | GET | `/api/categories?status=ACTIVE\|ARCHIVED&search&page&pageSize` | signed in |
 | POST | `/api/categories` | admin |
 | PATCH | `/api/categories/:id` (`name`, `status`) | admin |
-| GET | `/api/products?page&pageSize&search&categoryId&status` | signed in |
+| GET | `/api/products?page&pageSize&search&categoryId&status&sort=name\|price\|updated&dir=asc\|desc` | signed in |
 | GET | `/api/products/:id` | signed in |
 | POST | `/api/products` | admin |
 | PUT | `/api/products/:id` | admin |
@@ -208,13 +208,17 @@ A nightly job deletes Files nothing uses after 24 hours, object and row together
 | Method | Path | Who |
 | --- | --- | --- |
 | GET | `/api/inventory/summary` | `INVENTORY_VIEW` |
-| GET | `/api/inventory?page&search&categoryId&filter=all\|low\|out` | `INVENTORY_VIEW` |
+| GET | `/api/inventory?page&pageSize&search&categoryId&filter=all\|low\|out&sort=urgency\|name\|quantity\|value&dir=asc\|desc` | `INVENTORY_VIEW` |
 | GET | `/api/inventory/variants/:id/movements?page&pageSize` | `INVENTORY_VIEW` |
 | POST | `/api/inventory/variants/:id/restock` (`quantity`, `unitCost?`, `reason?`) | `INVENTORY_RESTOCK` |
 | POST | `/api/inventory/variants/:id/adjust` (`type: ADJUSTMENT\|WASTE`, `quantity` · or `type: COUNT`, `countedQty` · `reason`, `override?`) | `INVENTORY_ADJUST` |
+| POST | `/api/inventory/receipts` (`reference?`, `note?`, `lines: [{ variantId, quantity, unitCost? }]`, max 200) | `INVENTORY_RESTOCK` |
+| POST | `/api/inventory/counts` (`reason`, `lines: [{ variantId, countedQty }]`, max 500) | `INVENTORY_ADJUST` |
 | GET | `/api/settings` (`allowNegativeStock`, `vatRegistered`) | signed in |
 
-Admins pass every permission. Each change locks the item's stock row and writes the movement and the new level in one transaction, so concurrent changes queue instead of overwriting each other. The list puts out-of-stock items first, then low ones. Stock can't go below zero (`409 "Only 3 pc left."`) unless `ALLOW_NEGATIVE_STOCK=true`, or an admin sends `override: true`, which records them as approver. A restock's `unitCost` becomes the item's cost, if the caller can see costs. History is paged, newest first.
+Admins pass every permission. Each change locks the item's stock row and writes the movement and the new level in one transaction, so concurrent changes queue instead of overwriting each other. The list puts out-of-stock items first, then low ones, unless sorted otherwise (`value` needs `COST_VIEW`; without it the default order is used). Stock can't go below zero (`409 "Only 3 pc left."`) unless `ALLOW_NEGATIVE_STOCK=true`, or an admin sends `override: true`, which records them as approver. A restock's `unitCost` becomes the item's cost, if the caller can see costs. History is paged, newest first.
+
+**Receiving a delivery** (`/receipts`) and **counting stock** (`/counts`) change many items in one transaction, locking rows in variant-id order (the same as checkout, so they can't deadlock with a sale). All or nothing: a bad line (missing, listed twice, untracked, archived, wrong precision) fails the whole request with a message naming it, e.g. `"Line 2 (Old): this item is archived."`. A receipt writes one RESTOCK per line with the reference as the reason. A count works out each difference against what's on hand **when saved**, so sales during the count aren't lost, and records a COUNT only where it differs. It returns `{ adjusted, lines: [{ variantId, before, counted, difference }] }`.
 
 ## Testing
 

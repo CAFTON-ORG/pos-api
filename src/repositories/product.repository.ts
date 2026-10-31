@@ -1,8 +1,13 @@
 import prisma from "../utils/prisma";
+import PaginationUtil from "../utils/pagination.util";
 import { unitFields } from "./unit.repository";
-import type { CatalogStatus, Prisma } from "../generated/prisma/client";
+import { Prisma, type CatalogStatus } from "../generated/prisma/client";
 
 type Db = Prisma.TransactionClient | typeof prisma;
+
+export const PRODUCT_SORTS = ["name", "price", "updated"] as const;
+export type ProductSort = (typeof PRODUCT_SORTS)[number];
+export type SortDir = "asc" | "desc";
 
 // Everything a product response shows. Stock is read at the default location
 // only — the store has one (see StockLocation).
@@ -25,20 +30,30 @@ export default class ProductRepo {
     return db.product.findUnique({ where: { id }, include: productDetail });
   }
 
-  /** Search matches the product name, or any of its variants' SKU or barcode. */
+  /**
+   * One page of products. Search matches the product name, or any of its
+   * variants' SKU or barcode. Every sort ends on the id, so pages never
+   * overlap. Price is a product's lowest active-variant price (none last).
+   */
   static async listPaginated({
     page,
     pageSize,
     search,
     categoryId,
     status,
+    sort,
+    dir,
   }: {
     page: number;
     pageSize: number;
     search?: string;
     categoryId?: string;
     status: CatalogStatus;
+    sort: ProductSort;
+    dir: SortDir;
   }) {
+    if (sort === "price") return this.listByPrice({ page, pageSize, search, categoryId, status, dir });
+
     const where: Prisma.ProductWhereInput = {
       status,
       categoryId,
@@ -63,7 +78,7 @@ export default class ProductRepo {
       prisma.product.findMany({
         where,
         include: productDetail,
-        orderBy: { name: "asc" },
+        orderBy: sort === "updated" ? [{ updatedAt: dir }, { id: "asc" }] : [{ name: dir }, { id: "asc" }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
@@ -71,6 +86,49 @@ export default class ProductRepo {
     ]);
 
     return { items, total };
+  }
+
+  /** Sorting by an aggregate (lowest price) needs SQL: page the ids there, then load those products in that order. */
+  private static async listByPrice({
+    page,
+    pageSize,
+    search,
+    categoryId,
+    status,
+    dir,
+  }: {
+    page: number;
+    pageSize: number;
+    search?: string;
+    categoryId?: string;
+    status: CatalogStatus;
+    dir: SortDir;
+  }) {
+    const pattern = search && `%${PaginationUtil.escapeLike(search)}%`;
+    const where = Prisma.sql`
+      WHERE "p"."status" = ${status}::"CatalogStatus"
+      ${categoryId ? Prisma.sql`AND "p"."categoryId" = ${categoryId}` : Prisma.empty}
+      ${
+        pattern
+          ? Prisma.sql`AND ("p"."name" ILIKE ${pattern} OR EXISTS (
+              SELECT 1 FROM "ProductVariant" "sv" WHERE "sv"."productId" = "p"."id"
+                AND ("sv"."sku" ILIKE ${pattern} OR "sv"."barcode" ILIKE ${pattern})))`
+          : Prisma.empty
+      }`;
+    const minPrice = Prisma.sql`(SELECT MIN("v"."price") FROM "ProductVariant" "v" WHERE "v"."productId" = "p"."id" AND "v"."status" = 'ACTIVE')`;
+
+    const [rows, [count]] = await Promise.all([
+      prisma.$queryRaw<{ id: string }[]>`
+        SELECT "p"."id" FROM "Product" "p" ${where}
+        ORDER BY ${minPrice} ${Prisma.raw(dir === "desc" ? "DESC" : "ASC")} NULLS LAST, "p"."name", "p"."id"
+        LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      prisma.$queryRaw<{ total: bigint }[]>`SELECT COUNT(*) AS "total" FROM "Product" "p" ${where}`,
+    ]);
+
+    const ids = rows.map((r) => r.id);
+    const products = await prisma.product.findMany({ where: { id: { in: ids } }, include: productDetail });
+    const byId = new Map(products.map((p) => [p.id, p]));
+    return { items: ids.map((id) => byId.get(id)!).filter(Boolean), total: Number(count.total) };
   }
 
   /** Variants of other products already using any of these codes. */
@@ -96,7 +154,30 @@ export default class ProductRepo {
   }
 
   static async setStatus(id: string, status: CatalogStatus) {
-    return prisma.product.update({ where: { id }, data: { status }, include: productDetail });
+    // An archived product can't be sold, so it can't stay a quick key.
+    const data = status === "ARCHIVED" ? { status, pinnedOrder: null } : { status };
+    return prisma.product.update({ where: { id }, data, include: productDetail });
+  }
+
+  static async findStatuses(ids: string[]) {
+    return prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, status: true } });
+  }
+
+  /** The Register's quick keys, in order. Only active products are ever pinned (see setPinned). */
+  static async listPinned(): Promise<ProductDetail[]> {
+    return prisma.product.findMany({
+      where: { pinnedOrder: { not: null }, status: "ACTIVE" },
+      include: productDetail,
+      orderBy: [{ pinnedOrder: "asc" }, { name: "asc" }],
+    });
+  }
+
+  /** Replaces the quick keys with these products, in this order. */
+  static async setPinned(db: Db, ids: string[]) {
+    await db.product.updateMany({ where: { pinnedOrder: { not: null } }, data: { pinnedOrder: null } });
+    for (const [index, id] of ids.entries()) {
+      await db.product.update({ where: { id }, data: { pinnedOrder: index } });
+    }
   }
 
   static async create(db: Db, data: ProductFields) {

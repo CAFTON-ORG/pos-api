@@ -4,6 +4,8 @@ import { unitFields } from "./unit.repository";
 import { Prisma } from "../generated/prisma/client";
 
 export type InventoryFilter = "all" | "low" | "out";
+export const INVENTORY_SORTS = ["urgency", "name", "quantity", "value"] as const;
+export type InventorySort = (typeof INVENTORY_SORTS)[number];
 
 /** One tracked variant and what's on hand of it at the default location. */
 export type TrackedItem = {
@@ -63,6 +65,27 @@ function conditions({ search, categoryId, filter }: { search?: string; categoryI
     ${filter === "low" ? Prisma.sql`AND ${IS_LOW}` : filter === "out" ? Prisma.sql`AND ${IS_OUT}` : Prisma.empty}`;
 }
 
+/**
+ * The ORDER BY for a sort, from a fixed list (never from input). The direction
+ * applies to the chosen key; the tie-breakers always run the same way and end
+ * on the id, so pages never overlap.
+ */
+function orderBy(sort: InventorySort, dir: "asc" | "desc") {
+  const d = Prisma.raw(dir === "desc" ? "DESC" : "ASC");
+  const stockValue = Prisma.sql`CASE WHEN "v"."cost" IS NULL OR ${ON_HAND} <= 0 THEN 0 ELSE ${ON_HAND} * "v"."cost" END`;
+  switch (sort) {
+    case "name":
+      return Prisma.sql`"p"."name" ${d}, "v"."sortOrder", "v"."id"`;
+    case "quantity":
+      return Prisma.sql`${ON_HAND} ${d}, "p"."name", "v"."sortOrder", "v"."id"`;
+    case "value":
+      return Prisma.sql`${stockValue} ${d}, "p"."name", "v"."sortOrder", "v"."id"`;
+    default:
+      // Most urgent first: out of stock, then low, then the rest.
+      return Prisma.sql`CASE WHEN ${IS_OUT} THEN 0 WHEN ${IS_LOW} THEN 1 ELSE 2 END ${d}, "p"."name", "v"."sortOrder", "v"."id"`;
+  }
+}
+
 function toItem(r: TrackedRow): TrackedItem {
   return {
     id: r.id,
@@ -79,12 +102,18 @@ function toItem(r: TrackedRow): TrackedItem {
 
 export default class InventoryRepo {
   /**
-   * One page of tracked stock, filtered, ordered and counted in the database:
-   * most urgent first (out of stock, then low, then the rest), then by product
-   * name and variant order, with the id last so pages never overlap.
+   * One page of tracked stock, filtered, ordered and counted in the database.
+   * The default order is most urgent first (out of stock, then low, then the
+   * rest); see orderBy for the others.
    */
   static async listTracked(
-    params: { search?: string; categoryId?: string; filter: InventoryFilter } & Page,
+    params: {
+      search?: string;
+      categoryId?: string;
+      filter: InventoryFilter;
+      sort: InventorySort;
+      dir: "asc" | "desc";
+    } & Page,
   ): Promise<{ items: TrackedItem[]; total: number }> {
     const where = conditions(params);
     const [rows, [count]] = await Promise.all([
@@ -95,7 +124,7 @@ export default class InventoryRepo {
                "p"."id" AS "productId", "p"."name" AS "productName", "c"."name" AS "category",
                "loc"."id" AS "locationId", "loc"."name" AS "locationName"
         ${FROM_TRACKED} ${where}
-        ORDER BY CASE WHEN ${IS_OUT} THEN 0 WHEN ${IS_LOW} THEN 1 ELSE 2 END, "p"."name", "v"."sortOrder", "v"."id"
+        ORDER BY ${orderBy(params.sort, params.dir)}
         LIMIT ${params.pageSize} OFFSET ${PaginationUtil.offset(params)}`,
       prisma.$queryRaw<{ total: bigint }[]>`SELECT COUNT(*) AS "total" ${FROM_TRACKED} ${where}`,
     ]);
@@ -129,6 +158,21 @@ export default class InventoryRepo {
         status: true,
         unit: { select: unitFields },
         product: { select: { status: true } },
+      },
+    });
+  }
+
+  /** Several variants at once, with what a line-by-line error message needs. */
+  static async findVariants(ids: string[]) {
+    return prisma.productVariant.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        name: true,
+        trackStock: true,
+        status: true,
+        unit: { select: unitFields },
+        product: { select: { name: true, status: true } },
       },
     });
   }
