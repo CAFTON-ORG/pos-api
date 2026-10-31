@@ -2,18 +2,17 @@ import prisma from "../utils/prisma";
 import ProductRepo, { ProductDetail, type ProductSort, type SortDir } from "../repositories/product.repository";
 import UnitRepo from "../repositories/unit.repository";
 import CategoryRepo from "../repositories/category.repository";
-import FileRepo from "../repositories/file.repository";
 import StockLocationRepo from "../repositories/stock-location.repository";
 import StockRepo from "../repositories/stock.repository";
 import QuantityUtil from "../utils/quantity.util";
 import StorageUtil from "../utils/storage.util";
 import ApiError from "../utils/api-error.util";
-import logger from "../utils/logger";
-import { STORAGE_OFF } from "./upload.service";
+import FileService from "./file.service";
 import { Prisma, type CatalogStatus } from "../generated/prisma/client";
 
 const NOT_FOUND = "Product not found.";
 const CODE_TAKEN = "That SKU or barcode is already used by another item.";
+const PHOTO = { what: "photo", inUse: "That photo belongs to another product." };
 
 /** Who is asking. Cost is left out of every response without COST_VIEW. */
 export type CatalogViewer = { id: string; canViewCost: boolean };
@@ -140,7 +139,7 @@ export default class ProductService {
     );
 
     // Only once the save is committed: a replaced or removed photo is no longer needed.
-    if (existing.imageFile && existing.imageFile.id !== input.imageFileId) await this.deleteImage(existing.imageFile);
+    if (existing.imageFile && existing.imageFile.id !== input.imageFileId) await FileService.remove(existing.imageFile, "products");
 
     return this.get(viewer, id);
   }
@@ -172,7 +171,9 @@ export default class ProductService {
    * quantities fitting their unit. Also normalizes codes (SKU is uppercase).
    */
   private static async prepare(input: ProductInput, existing?: ProductDetail): Promise<PreparedVariant[]> {
-    if (input.imageFileId && input.imageFileId !== existing?.imageFileId) await this.claimImage(input.imageFileId);
+    if (input.imageFileId && input.imageFileId !== existing?.imageFileId) {
+      await FileService.claim(input.imageFileId, "PRODUCT_IMAGE", PHOTO);
+    }
 
     if (input.categoryId) {
       const category = await CategoryRepo.findById(input.categoryId);
@@ -235,38 +236,6 @@ export default class ProductService {
     if (conflict) {
       const sku = conflict.sku && skus.includes(conflict.sku) ? conflict.sku : null;
       throw new ApiError(409, sku ? `SKU ${sku} is already used by another item.` : `Barcode ${conflict.barcode} is already used by another item.`);
-    }
-  }
-
-  /**
-   * A newly attached photo must be a product-image File no other product uses
-   * (the unique link enforces that too), whose upload has finished. The first
-   * time it's used, storage is checked once and the File marked UPLOADED.
-   */
-  private static async claimImage(fileId: string) {
-    if (!StorageUtil.isConfigured()) throw new ApiError(400, STORAGE_OFF);
-
-    const file = await FileRepo.findById(fileId);
-    if (!file || file.purpose !== "PRODUCT_IMAGE") throw new ApiError(400, "That photo doesn't exist. Upload it again.");
-    // Sharing would let replacing one product's photo delete the other's.
-    if (file.product) throw new ApiError(400, "That photo belongs to another product.");
-
-    if (file.status === "PENDING") {
-      if (!(await StorageUtil.exists(file.key))) {
-        throw new ApiError(400, "The photo didn't finish uploading. Please try again.");
-      }
-      await FileRepo.markUploaded(file.id);
-    }
-  }
-
-  /** Removes the object, then its File. Best effort: what fails, the nightly cleanup retries. */
-  private static async deleteImage(file: { id: string; key: string }) {
-    if (!StorageUtil.isConfigured()) return;
-    try {
-      await StorageUtil.delete(file.key);
-      await FileRepo.delete(file.id);
-    } catch (error) {
-      logger.error(`[products] could not delete image ${file.key}: ${(error as Error).message}`);
     }
   }
 

@@ -12,9 +12,12 @@ export default class FileRepo {
     return prisma.file.create({ data });
   }
 
-  /** With the product using it, if any — a file belongs to at most one. */
+  /** With whatever uses it, if anything: a product, or the store (its logo). A file belongs to at most one. */
   static async findById(id: string) {
-    return prisma.file.findUnique({ where: { id }, include: { product: { select: { id: true } } } });
+    return prisma.file.findUnique({
+      where: { id },
+      include: { product: { select: { id: true } }, storeLogo: { select: { id: true } } },
+    });
   }
 
   static async markUploaded(id: string) {
@@ -27,8 +30,8 @@ export default class FileRepo {
 
   /**
    * Files nothing uses that were created before [cutoff]: uploads that never
-   * finished or were never saved to a product, and photos a product dropped
-   * without its delete going through. One batch at a time, in id order:
+   * finished or were never saved to a product or as the logo, and images
+   * that were replaced without their delete going through. One batch at a time, in id order:
    * pass the last id seen to get the next batch.
    */
   static async listUnused(cutoff: Date, batch: { take: number; afterId?: string }) {
@@ -36,6 +39,7 @@ export default class FileRepo {
       where: {
         createdAt: { lt: cutoff },
         product: { is: null },
+        storeLogo: { is: null },
         ...(batch.afterId && { id: { gt: batch.afterId } }),
       },
       orderBy: { id: "asc" },

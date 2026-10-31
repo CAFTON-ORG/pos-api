@@ -5,6 +5,7 @@ import app from "../src/app";
 import prisma from "../src/utils/prisma";
 import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
+import StorageUtil from "../src/utils/storage.util";
 import { hasTestDatabase } from "./db";
 
 describe("Settings", () => {
@@ -43,7 +44,16 @@ describe("Settings", () => {
       expect(res.body.message).to.deep.equal({
         allowNegativeStock: false,
         vatRegistered: false,
-        store: { name: "My Store", address: null, tin: null, phone: null, receiptFooter: null },
+        store: {
+          name: "My Store",
+          address: null,
+          tin: null,
+          phone: null,
+          receiptHeader: null,
+          receiptFooter: null,
+          logoFileId: null,
+          logoUrl: null,
+        },
       });
     });
 
@@ -53,6 +63,7 @@ describe("Settings", () => {
         address: "123 Rizal St., Manila",
         tin: "123-456-789-00000",
         phone: "",
+        receiptHeader: "Branch: Quiapo\nOpen 7am–9pm",
         receiptFooter: "Thank you! Come again.",
       });
       expect(saved.status).to.equal(200);
@@ -63,8 +74,24 @@ describe("Settings", () => {
         address: "123 Rizal St., Manila",
         tin: "123-456-789-00000",
         phone: null,
+        receiptHeader: "Branch: Quiapo\nOpen 7am–9pm",
         receiptFooter: "Thank you! Come again.",
+        logoFileId: null,
+        logoUrl: null,
       });
+    });
+
+    it("refuses a logo while image storage isn't set up", async () => {
+      // Whatever .env says: the logo's own upload and replacement are covered in upload.spec.ts.
+      const isConfigured = StorageUtil.isConfigured;
+      StorageUtil.isConfigured = () => false;
+      try {
+        const res = await saveStore({ name: "Cafton Café", logoFileId: "some-file" });
+        expect(res.status).to.equal(400);
+        expect(res.body.message).to.equal("Photo storage isn't set up yet.");
+      } finally {
+        StorageUtil.isConfigured = isConfigured;
+      }
     });
   });
 });

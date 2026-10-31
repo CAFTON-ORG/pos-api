@@ -22,6 +22,10 @@ export default class SaleRepo {
     return db.sale.findUnique({ where: { id }, include: saleDetail });
   }
 
+  static async findByReceiptNo(receiptNo: number): Promise<SaleDetail | null> {
+    return prisma.sale.findUnique({ where: { receiptNo }, include: saleDetail });
+  }
+
   static async findByClientRequestId(clientRequestId: string): Promise<SaleDetail | null> {
     return prisma.sale.findUnique({ where: { clientRequestId }, include: saleDetail });
   }

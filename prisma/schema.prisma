@@ -77,6 +77,7 @@ model User {
 /// What a File is for. Each purpose has its own key prefix and rules.
 enum FilePurpose {
   PRODUCT_IMAGE
+  STORE_LOGO
 }
 
 /// PENDING: an upload URL was handed out; the object may not exist yet.
@@ -104,6 +105,7 @@ model File {
 
   uploadedBy User     @relation(fields: [uploadedById], references: [id])
   product    Product?
+  storeLogo  StoreProfile?
 
   @@index([status, createdAt])
 }
@@ -464,13 +466,18 @@ model RefundItem {
 
 /// The store's own details, printed on receipts. One row (id 1); admins edit
 /// it. Until it exists the API falls back to defaults, so nothing breaks
-/// before the seed or an admin fills it in.
+/// before the seed or an admin fills it in. [receiptHeader] is extra lines
+/// under the address (branch, opening hours); [logoFile] prints above the name.
 model StoreProfile {
   id            Int      @id @default(1)
   name          String
   address       String?
   tin           String?
   phone         String?
+  receiptHeader String?
   receiptFooter String?
+  logoFileId    String?  @unique
   updatedAt     DateTime @updatedAt
+
+  logoFile File? @relation(fields: [logoFileId], references: [id], onDelete: SetNull)
 }

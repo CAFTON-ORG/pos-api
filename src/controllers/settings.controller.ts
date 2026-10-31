@@ -21,7 +21,10 @@ export default class SettingsCtrl {
       // Philippine TINs look like 123-456-789-00000; kept as typed.
       tin: optional(30),
       phone: optional(40),
+      receiptHeader: optional(300),
       receiptFooter: optional(300),
+      // A File id from POST /api/uploads/store-logo; null removes the logo, leaving it out keeps it.
+      logoFileId: Joi.string().max(64).allow(null),
     });
 
     const { value, error } = schema.validate(req.body ?? {}, { stripUnknown: true });
@@ -33,7 +36,9 @@ export default class SettingsCtrl {
         address: value.address || null,
         tin: value.tin || null,
         phone: value.phone || null,
+        receiptHeader: value.receiptHeader || null,
         receiptFooter: value.receiptFooter || null,
+        logoFileId: value.logoFileId,
       });
       return res.json({ message: store });
     } catch (error) {

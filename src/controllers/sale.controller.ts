@@ -112,6 +112,18 @@ export default class SaleCtrl {
     }
   }
 
+  static async getByReceiptNo(req: Request, res: Response) {
+    // "000123" as printed, or 123.
+    const { value, error } = Joi.number().integer().min(1).max(2_147_483_647).validate(req.params.receiptNo);
+    if (error) return res.status(400).json({ message: "Enter a receipt number." });
+
+    try {
+      return res.json({ message: await SaleService.getByReceiptNo(viewerOf(req), value) });
+    } catch (error) {
+      return ApiError.send(res, error);
+    }
+  }
+
   static async get(req: Request, res: Response) {
     try {
       return res.json({ message: await SaleService.get(viewerOf(req), req.params.id) });

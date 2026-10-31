@@ -185,6 +185,13 @@ export default class SaleService {
     return this.toSale(sale, viewer);
   }
 
+  /** By the number printed (and barcoded) on the receipt. Same visibility as get: employees, their own. */
+  static async getByReceiptNo(viewer: SalesViewer, receiptNo: number) {
+    const sale = await SaleRepo.findByReceiptNo(receiptNo);
+    if (!sale || (!viewer.isAdmin && sale.cashierId !== viewer.id)) throw new ApiError(404, NOT_FOUND);
+    return this.toSale(sale, viewer);
+  }
+
   /** Cancels a whole sale and puts everything back on the shelf. Admin only; not once anything was refunded. */
   static async void(viewer: SalesViewer, id: string, reason: string) {
     await prisma.$transaction(async (tx) => {

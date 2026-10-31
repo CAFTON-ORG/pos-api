@@ -230,6 +230,14 @@ describe("Sales", () => {
 
       const theirs = await request(app).get(`/api/sales/${mine.body.message.id}`).set("Authorization", otherCashier());
       expect(theirs.status).to.equal(404);
+
+      // By receipt number (as scanned off the receipt), with the same visibility.
+      const printed = String(mine.body.message.receiptNo).padStart(6, "0");
+      const byNumber = await request(app).get(`/api/sales/receipt/${printed}`).set("Authorization", cashier());
+      expect(byNumber.status).to.equal(200);
+      expect(byNumber.body.message.id).to.equal(mine.body.message.id);
+      expect((await request(app).get(`/api/sales/receipt/${printed}`).set("Authorization", otherCashier())).status).to.equal(404);
+      expect((await request(app).get("/api/sales/receipt/abc").set("Authorization", cashier())).status).to.equal(400);
     });
 
     it("voids a sale and puts the stock back, once", async () => {

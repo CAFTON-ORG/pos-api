@@ -201,5 +201,60 @@ describe("Product images", () => {
       configured = false;
       expect(await deleteOrphanedImages()).to.deep.equal({ skipped: "storage not configured" });
     });
+
+    describe("the store logo", () => {
+      const store = (body: object) => request(app).patch("/api/settings/store").set("Authorization", admin).send(body);
+      async function logo() {
+        const res = await request(app)
+          .post("/api/uploads/store-logo")
+          .set("Authorization", admin)
+          .send({ contentType: "image/png", size: 3000 });
+        expect(res.status).to.equal(201);
+        const key = new URL(res.body.message.uploadUrl).pathname.slice(1);
+        bucket.add(key);
+        return { fileId: res.body.message.fileId as string, key };
+      }
+
+      it("uploads under its own prefix and purpose, and won't take a product photo", async () => {
+        const { fileId, key } = await logo();
+        expect(key).to.match(/^store\/[0-9a-f-]{36}\.png$/);
+        expect((await prisma.file.findUniqueOrThrow({ where: { id: fileId } })).purpose).to.equal("STORE_LOGO");
+
+        const productPhoto = await photo();
+        const res = await store({ name: "Cafton", logoFileId: productPhoto.fileId });
+        expect(res.status).to.equal(400);
+        expect(res.body.message).to.equal("That logo doesn't exist. Upload it again.");
+      });
+
+      it("keeps the logo when it isn't sent, deletes the old one when it's replaced or removed", async () => {
+        const first = await logo();
+        const second = await logo();
+
+        const saved = await store({ name: "Cafton", logoFileId: first.fileId });
+        expect(saved.status, JSON.stringify(saved.body)).to.equal(200);
+        expect(saved.body.message).to.include({ logoFileId: first.fileId, logoUrl: `https://img.test/${first.key}` });
+
+        // Leaving logoFileId out keeps it.
+        expect((await store({ name: "Cafton Café" })).body.message.logoFileId).to.equal(first.fileId);
+        expect(deleted).to.deep.equal([]);
+
+        await store({ name: "Cafton Café", logoFileId: second.fileId });
+        expect(deleted).to.deep.equal([first.key]);
+
+        const removed = await store({ name: "Cafton Café", logoFileId: null });
+        expect(removed.body.message).to.include({ logoFileId: null, logoUrl: null });
+        expect(deleted).to.deep.equal([first.key, second.key]);
+      });
+
+      it("isn't cleared out as unused", async () => {
+        const kept = await logo();
+        await store({ name: "Cafton", logoFileId: kept.fileId });
+        await prisma.file.update({
+          where: { id: kept.fileId },
+          data: { createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) },
+        });
+        expect(await deleteOrphanedImages()).to.deep.equal({ deleted: 0, failed: 0 });
+      });
+    });
   });
 });
