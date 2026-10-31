@@ -9,11 +9,13 @@ import RedisUtil from "../utils/redis.util";
 import RedisKeys from "../utils/redis-keys.util";
 import durationToMs from "../utils/duration.util";
 import ApiError from "../utils/api-error.util";
+import PermissionUtil from "../utils/permission.util";
 import { ACCESS_TOKEN_EXPIRY, GOOGLE_ALLOWED_HD, REFRESH_TOKEN_EXPIRY } from "../config";
-import type { Role, User } from "../generated/prisma/client";
+import type { Permission, Role, User } from "../generated/prisma/client";
 
 export type SessionContext = { userAgent?: string; ip?: string };
-export type AuthUser = { id: string; email: string; name: string; role: Role };
+/** [permissions] is the effective set: every permission for an admin. */
+export type AuthUser = { id: string; email: string; name: string; role: Role; permissions: Permission[] };
 export type AuthResult = { accessToken: string; refreshToken: string; user: AuthUser };
 
 const INVALID_CREDENTIALS = "Invalid email or password.";
@@ -33,11 +35,17 @@ export default class AuthService {
   }
 
   static toAuthUser(user: User): AuthUser {
-    return { id: user.id, email: user.email, name: user.name, role: user.role };
+    return {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      permissions: PermissionUtil.effective(user.role, user.permissions),
+    };
   }
 
   static async issueSession(user: User, ctx: SessionContext): Promise<AuthResult> {
-    const accessToken = JwtUtil.signAccessToken({ userId: user.id, role: user.role });
+    const accessToken = JwtUtil.signAccessToken({ userId: user.id, role: user.role, permissions: user.permissions });
     const refreshToken = JwtUtil.signRefreshToken(user.id);
     await UserSessionRepo.create({
       userId: user.id,
@@ -160,7 +168,7 @@ export default class AuthService {
     const user = await UserRepo.findById(session.userId);
     if (!user || user.status !== "ACTIVE") throw new ApiError(401, INVALID_REFRESH);
 
-    // Re-read on every refresh, so a role change reaches the access token.
+    // Re-read on every refresh, so role and permission changes reach the access token.
     return this.issueSession(user, ctx);
   }
 
@@ -170,12 +178,13 @@ export default class AuthService {
   }
 
   /** The signed-in user, plus which sign-in methods they have — the web app
-   * uses that to know whether changing the password needs the current one. */
+   * uses that to know whether changing the password needs the current one.
+   * [permissions] is the effective set, so an admin gets every permission. */
   static async me(userId: string) {
     const user = await UserRepo.findPublicById(userId);
     if (!user) throw new ApiError(404, "Account not found.");
     const providers = await UserAuthRepo.listProviders(userId);
-    return { ...user, providers };
+    return { ...user, permissions: PermissionUtil.effective(user.role, user.permissions), providers };
   }
 
   /**

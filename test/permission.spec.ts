@@ -1,0 +1,114 @@
+import { expect } from "chai";
+import express from "express";
+import request from "supertest";
+import jwt from "jsonwebtoken";
+import { describe, it, beforeEach, afterEach } from "mocha";
+import app from "../src/app";
+import RedisUtil from "../src/utils/redis.util";
+import JwtUtil from "../src/utils/jwt.util";
+import PermissionUtil, { ALL_PERMISSIONS } from "../src/utils/permission.util";
+import validSession from "../src/middleware/valid-session.middleware";
+import requirePermission from "../src/middleware/require-permission.middleware";
+import { ACCESS_TOKEN_SECRET } from "../src/config";
+import type { Permission, Role } from "../src/generated/prisma/client";
+
+// No route uses requirePermission yet, so these mount it on a small app of
+// their own. Like auth.spec.ts, nothing here touches Postgres.
+describe("Permissions", () => {
+  const originalUseConnection = RedisUtil.useConnection;
+
+  beforeEach(() => {
+    RedisUtil.useConnection = (() => ({ get: async () => null })) as any;
+  });
+
+  afterEach(() => {
+    RedisUtil.useConnection = originalUseConnection;
+  });
+
+  const bearer = (role: Role, permissions: Permission[] = []) =>
+    `Bearer ${JwtUtil.signAccessToken({ userId: "user-1", role, permissions })}`;
+
+  const guarded = express();
+  guarded.get("/restock", validSession, requirePermission("INVENTORY_RESTOCK"), (_, res) => res.json({ ok: true }));
+  guarded.get("/restock-costed", validSession, requirePermission("INVENTORY_RESTOCK", "COST_VIEW"), (_, res) =>
+    res.json({ ok: true }),
+  );
+
+  describe("requirePermission", () => {
+    it("lets admins through without any grants", async () => {
+      const res = await request(guarded).get("/restock-costed").set("Authorization", bearer("ADMIN"));
+      expect(res.status).to.equal(200);
+    });
+
+    it("lets an employee through with the permission", async () => {
+      const res = await request(guarded).get("/restock").set("Authorization", bearer("EMPLOYEE", ["INVENTORY_RESTOCK"]));
+      expect(res.status).to.equal(200);
+    });
+
+    it("blocks an employee without it", async () => {
+      const res = await request(guarded).get("/restock").set("Authorization", bearer("EMPLOYEE", ["INVENTORY_VIEW"]));
+      expect(res.status).to.equal(403);
+    });
+
+    it("requires every listed permission", async () => {
+      const res = await request(guarded)
+        .get("/restock-costed")
+        .set("Authorization", bearer("EMPLOYEE", ["INVENTORY_RESTOCK"]));
+      expect(res.status).to.equal(403);
+    });
+
+    it("treats a token from before permissions existed as having none", async () => {
+      const old = jwt.sign({ userId: "user-1", role: "EMPLOYEE", issuedAtMs: Date.now() }, ACCESS_TOKEN_SECRET);
+      const res = await request(guarded).get("/restock").set("Authorization", `Bearer ${old}`);
+      expect(res.status).to.equal(403);
+    });
+
+    it("still needs a valid session", async () => {
+      const res = await request(guarded).get("/restock");
+      expect(res.status).to.equal(401);
+    });
+  });
+
+  describe("granting", () => {
+    it("rejects an unknown permission", async () => {
+      const res = await request(app)
+        .patch("/api/admin/employees/x")
+        .set("Authorization", bearer("ADMIN"))
+        .send({ permissions: ["INVENTORY_DELETE"] });
+      expect(res.status).to.equal(400);
+    });
+
+    it("rejects a permission listed twice", async () => {
+      const res = await request(app)
+        .patch("/api/admin/employees/x")
+        .set("Authorization", bearer("ADMIN"))
+        .send({ permissions: ["COST_VIEW", "COST_VIEW"] });
+      expect(res.status).to.equal(400);
+    });
+
+    it("is admin-only", async () => {
+      const res = await request(app)
+        .patch("/api/admin/employees/x")
+        .set("Authorization", bearer("EMPLOYEE", ALL_PERMISSIONS))
+        .send({ permissions: [] });
+      expect(res.status).to.equal(403);
+    });
+  });
+
+  describe("PermissionUtil", () => {
+    it("gives admins every permission, whatever is stored", () => {
+      expect(PermissionUtil.effective("ADMIN", [])).to.have.members(ALL_PERMISSIONS);
+      expect(PermissionUtil.effective("EMPLOYEE", ["COST_VIEW"])).to.deep.equal(["COST_VIEW"]);
+    });
+
+    it("compares grants ignoring order", () => {
+      expect(PermissionUtil.sameSet(["COST_VIEW", "INVENTORY_VIEW"], ["INVENTORY_VIEW", "COST_VIEW"])).to.equal(true);
+      expect(PermissionUtil.sameSet(["COST_VIEW"], ["COST_VIEW", "INVENTORY_VIEW"])).to.equal(false);
+    });
+
+    it("puts the granted permissions in the access token", () => {
+      const token = JwtUtil.signAccessToken({ userId: "u", role: "EMPLOYEE", permissions: ["INVENTORY_VIEW"] });
+      expect(JwtUtil.verifyAccessToken(token).permissions).to.deep.equal(["INVENTORY_VIEW"]);
+    });
+  });
+});

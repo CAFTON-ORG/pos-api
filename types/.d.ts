@@ -1,4 +1,4 @@
-import type { Role } from "../src/generated/prisma/client";
+import type { Permission, Role } from "../src/generated/prisma/client";
 
 declare global {
   namespace Express {
@@ -6,6 +6,8 @@ declare global {
       user?: {
         id: string;
         role: Role;
+        /** As granted, not effective — check through PermissionUtil.has. */
+        permissions: Permission[];
       };
     }
   }

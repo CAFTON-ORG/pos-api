@@ -2,11 +2,14 @@ import "./node-buffer-polyfill.util";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import { ACCESS_TOKEN_SECRET, ACCESS_TOKEN_EXPIRY, REFRESH_TOKEN_SECRET, REFRESH_TOKEN_EXPIRY } from "../config";
-import type { Role } from "../generated/prisma/client";
+import type { Permission, Role } from "../generated/prisma/client";
 
 export type AccessTokenPayload = {
   userId: string;
   role: Role;
+  // What an admin granted, not the effective set (see PermissionUtil).
+  // Missing on tokens issued before permissions existed.
+  permissions?: Permission[];
   // Millisecond issue time. The standard `iat` claim is whole seconds, which
   // is too coarse to tell a token issued just before a revocation from one
   // issued just after (see valid-session.middleware.ts).

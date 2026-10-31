@@ -17,8 +17,8 @@ const sessionMiddleware = async (req: Request, res: Response, next: NextFunction
   }
 
   try {
-    // Set when an admin disables the user or changes their role, or the user
-    // signs out everywhere / changes their password. Rejects tokens issued
+    // Set when an admin disables the user or changes their role or
+    // permissions, or the user signs out everywhere / changes their password. Rejects tokens issued
     // before that moment instead of waiting for them to expire.
     const revokedBefore = await RedisUtil.useConnection().get(RedisKeys.revokedBefore(payload.userId));
     if (revokedBefore && !(payload.issuedAtMs >= Number(revokedBefore))) {
@@ -28,7 +28,7 @@ const sessionMiddleware = async (req: Request, res: Response, next: NextFunction
     return ApiError.send(res, error);
   }
 
-  req.user = { id: payload.userId, role: payload.role };
+  req.user = { id: payload.userId, role: payload.role, permissions: payload.permissions ?? [] };
   next();
 };
 

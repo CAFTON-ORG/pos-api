@@ -3,6 +3,7 @@ import Joi from "joi";
 import EmployeeService from "../services/employee.service";
 import PaginationUtil from "../utils/pagination.util";
 import ApiError from "../utils/api-error.util";
+import { ALL_PERMISSIONS } from "../utils/permission.util";
 
 const ROLES = ["ADMIN", "EMPLOYEE"];
 const STATUSES = ["INVITED", "ACTIVE", "DISABLED"];
@@ -21,7 +22,7 @@ export default class EmployeeCtrl {
 
     try {
       const result = await EmployeeService.list({
-        page: PaginationUtil.parsePage(req.query.page),
+        ...PaginationUtil.parse(req.query),
         search: PaginationUtil.parseSearch(req.query.search),
         role: role as any,
         status: status as any,
@@ -62,18 +63,24 @@ export default class EmployeeCtrl {
   }
 
   static async update(req: Request, res: Response) {
-    const { name, role } = req.body ?? {};
+    const { name, role, permissions } = req.body ?? {};
 
     const schema = Joi.object({
       name: Joi.string().trim().min(1).max(100),
       role: Joi.string().valid(...ROLES),
-    }).or("name", "role");
+      // The full set to grant, replacing what they had; [] removes them all.
+      permissions: Joi.array()
+        .items(Joi.string().valid(...ALL_PERMISSIONS))
+        .unique(),
+    }).or("name", "role", "permissions");
 
-    const { error } = schema.validate({ name, role });
+    const { error } = schema.validate({ name, role, permissions });
     if (error) return res.status(400).json({ message: error.message });
 
     try {
-      return res.json({ message: await EmployeeService.update(req.user!.id, req.params.id, { name, role }) });
+      return res.json({
+        message: await EmployeeService.update(req.user!.id, req.params.id, { name, role, permissions }),
+      });
     } catch (error) {
       return ApiError.send(res, error);
     }

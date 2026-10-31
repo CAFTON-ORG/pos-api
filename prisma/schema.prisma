@@ -30,6 +30,19 @@ enum UserStatus {
   DISABLED
 }
 
+/// What an admin can grant an employee, on top of their role. Admins have
+/// all of them implicitly. Carried in the access token, so changing a user's
+/// permissions revokes their sessions.
+/// INVENTORY_VIEW: see stock levels and history. INVENTORY_RESTOCK: record
+/// goods received. INVENTORY_ADJUST: record adjustments, counts and waste.
+/// COST_VIEW: see what the store pays (cost, unit cost, stock value).
+enum Permission {
+  INVENTORY_VIEW
+  INVENTORY_RESTOCK
+  INVENTORY_ADJUST
+  COST_VIEW
+}
+
 enum AuthProvider {
   LOCAL
   GOOGLE
@@ -38,17 +51,65 @@ enum AuthProvider {
 /// There is no self-registration: every User is created by an admin (or the
 /// seed script, for the first admin). [email] is always stored lowercase.
 model User {
-  id          String     @id @default(cuid())
-  email       String     @unique
+  id          String       @id @default(cuid())
+  email       String       @unique
   name        String
-  role        Role       @default(EMPLOYEE)
-  status      UserStatus @default(INVITED)
+  role        Role         @default(EMPLOYEE)
+  status      UserStatus   @default(INVITED)
+  permissions Permission[] @default([])
   lastLoginAt DateTime?
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
 
   auths    UserAuth[]
   sessions UserSession[]
+
+  stockMovementsCreated  StockMovement[] @relation("StockMovementCreatedBy")
+  stockMovementsApproved StockMovement[] @relation("StockMovementApprovedBy")
+  filesUploaded          File[]
+  salesRung              Sale[]          @relation("SaleCashier")
+  salesVoided            Sale[]          @relation("SaleVoidedBy")
+  refundsMade            Refund[]
+  storeDetailsChanged    StoreProfile[]  @relation("StoreDetailsUpdatedBy")
+  storeSetupChanged      StoreProfile[]  @relation("StoreSetupUpdatedBy")
+}
+
+// ─── Files ──────────────────────────────────────────────────────────────────
+
+/// What a File is for. Each purpose has its own key prefix and rules.
+enum FilePurpose {
+  PRODUCT_IMAGE
+  STORE_LOGO
+}
+
+/// PENDING: an upload URL was handed out; the object may not exist yet.
+/// UPLOADED: the object was confirmed in storage when something first used it.
+enum FileStatus {
+  PENDING
+  UPLOADED
+}
+
+/// Every object in storage (Cloudflare R2) is one row here, and whatever has a
+/// file links to it by id rather than holding the key. Created when an upload
+/// URL is handed out; deleted with its object when it's replaced, removed, or
+/// left unused (see the nightly image cleanup). [size] is what the upload was
+/// signed for — unknown (null) only for files stored before this table existed.
+model File {
+  id           String      @id @default(cuid())
+  key          String      @unique
+  purpose      FilePurpose
+  status       FileStatus  @default(PENDING)
+  contentType  String
+  size         Int?
+  uploadedById String
+  createdAt    DateTime    @default(now())
+  uploadedAt   DateTime?
+
+  uploadedBy User          @relation(fields: [uploadedById], references: [id])
+  product    Product?
+  storeLogo  StoreProfile?
+
+  @@index([status, createdAt])
 }
 
 /// One row per way a user can sign in. LOCAL carries [passwordHash]; GOOGLE
@@ -87,4 +148,371 @@ model UserSession {
 
   @@index([userId])
   @@index([expiresAt])
+}
+
+// ─── Catalog & inventory ────────────────────────────────────────────────────
+// Money is whole centavos (Int): 14500 = ₱145.00. Quantities are Decimal(12,3),
+// never Float, and are formatted to the unit's [precision] in responses.
+
+/// ACTIVE: shown and sellable. ARCHIVED: hidden but kept, because stock
+/// movements and sales point at it. Catalog rows are never hard-deleted.
+enum CatalogStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+/// INITIAL: opening stock when a variant is created. RESTOCK: goods received.
+/// ADJUSTMENT: a signed manual correction. COUNT: a physical count; the
+/// movement holds the difference from what was on hand. WASTE: spoiled,
+/// damaged or lost (always negative). SALE: sold at checkout (always negative).
+/// RETURN: back on the shelf from a voided or refunded sale (always positive).
+enum StockMovementType {
+  INITIAL
+  RESTOCK
+  ADJUSTMENT
+  COUNT
+  WASTE
+  SALE
+  RETURN
+}
+
+/// How a variant is counted and sold. [precision] is the number of decimal
+/// places a quantity may have: 0 for pc, 3 for kg.
+model Unit {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  symbol    String   @unique
+  precision Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  variants ProductVariant[]
+}
+
+model Category {
+  id        String        @id @default(cuid())
+  name      String        @unique
+  status    CatalogStatus @default(ACTIVE)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  products Product[]
+}
+
+/// What a customer recognizes ("Iced Coffee"). Price, codes and stock live on
+/// its variants ("12 oz", "16 oz"); a product with one size has one variant.
+/// Its photo is a File; [imageFileId] is unique, so two products can't share one.
+/// [pinnedOrder] puts it among the Register's quick keys, in that position
+/// (0 first); null when it isn't one. Archiving a product unpins it.
+model Product {
+  id          String        @id @default(cuid())
+  name        String
+  description String?
+  categoryId  String?
+  imageFileId String?       @unique
+  status      CatalogStatus @default(ACTIVE)
+  pinnedOrder Int?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  category  Category?        @relation(fields: [categoryId], references: [id])
+  imageFile File?            @relation(fields: [imageFileId], references: [id], onDelete: SetNull)
+  variants  ProductVariant[]
+
+  @@index([categoryId])
+  @@index([status, name])
+  @@index([pinnedOrder])
+}
+
+/// One sellable item. [sku] is always stored uppercase so uniqueness is
+/// case-insensitive. [price] and [cost] are centavos per unit; [cost] is what
+/// the business pays and is only shown to users with COST_VIEW. When
+/// [trackStock] is false the variant has no StockLevel rows and never goes
+/// out of stock (services, made-to-order items).
+model ProductVariant {
+  id                String        @id @default(cuid())
+  productId         String
+  name              String
+  unitId            String
+  sku               String?       @unique
+  barcode           String?       @unique
+  price             Int
+  cost              Int?
+  trackStock        Boolean       @default(true)
+  lowStockThreshold Decimal?      @db.Decimal(12, 3)
+  status            CatalogStatus @default(ACTIVE)
+  sortOrder         Int           @default(0)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  product        Product         @relation(fields: [productId], references: [id])
+  unit           Unit            @relation(fields: [unitId], references: [id])
+  stockLevels    StockLevel[]
+  stockMovements StockMovement[]
+  saleItems      SaleItem[]
+
+  @@index([productId])
+}
+
+/// Where stock is kept. The store has one ("Main store", seeded); the table
+/// exists so a stockroom or second branch doesn't need a schema change.
+model StockLocation {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  stockLevels    StockLevel[]
+  stockMovements StockMovement[]
+  sales          Sale[]
+}
+
+/// What's on hand of one variant at one location. Only ever changed in the
+/// same transaction that writes a StockMovement, with this row locked
+/// (SELECT ... FOR UPDATE) so concurrent sales and adjustments can't race.
+model StockLevel {
+  id         String   @id @default(cuid())
+  variantId  String
+  locationId String
+  quantity   Decimal  @default(0) @db.Decimal(12, 3)
+  updatedAt  DateTime @updatedAt
+
+  variant  ProductVariant @relation(fields: [variantId], references: [id])
+  location StockLocation  @relation(fields: [locationId], references: [id])
+
+  @@unique([variantId, locationId])
+}
+
+/// Append-only ledger of every stock change; never updated or deleted.
+/// [quantity] is signed (+20, -2.500) and [balance] is the on-hand quantity
+/// right after it. [unitCost] (centavos) is recorded on INITIAL and RESTOCK.
+/// [approvedById] is set when an admin overrides the no-negative-stock rule.
+model StockMovement {
+  id           String            @id @default(cuid())
+  variantId    String
+  locationId   String
+  type         StockMovementType
+  quantity     Decimal           @db.Decimal(12, 3)
+  balance      Decimal           @db.Decimal(12, 3)
+  unitCost     Int?
+  reason       String?
+  createdById  String
+  approvedById String?
+  /// The sale behind a SALE or RETURN movement.
+  saleId       String?
+  createdAt    DateTime          @default(now())
+
+  variant    ProductVariant @relation(fields: [variantId], references: [id])
+  location   StockLocation  @relation(fields: [locationId], references: [id])
+  createdBy  User           @relation("StockMovementCreatedBy", fields: [createdById], references: [id])
+  approvedBy User?          @relation("StockMovementApprovedBy", fields: [approvedById], references: [id])
+  sale       Sale?          @relation(fields: [saleId], references: [id])
+
+  @@index([variantId, createdAt])
+  @@index([locationId])
+  @@index([saleId])
+}
+
+// ─── Sales ──────────────────────────────────────────────────────────────────
+// Money is centavos (Int) throughout. A sale copies names, prices and costs
+// onto its items, so later catalog changes never rewrite what was sold.
+
+/// COMPLETED: paid. PARTIALLY_REFUNDED / REFUNDED: some or all items came
+/// back. VOIDED: cancelled as a whole; everything went back on the shelf.
+enum SaleStatus {
+  COMPLETED
+  PARTIALLY_REFUNDED
+  REFUNDED
+  VOIDED
+}
+
+enum PaymentMethod {
+  CASH
+  GCASH
+  CARD
+  OTHER
+}
+
+/// Philippine Senior Citizen / PWD discount: 20% off and VAT-exempt, on the
+/// items for that person's own use, with their ID recorded.
+enum SpecialDiscountType {
+  SENIOR
+  PWD
+}
+
+/// One checkout. [receiptNo] counts up across the store. The totals always
+/// add up: total = subtotal − lessVat − discountTotal, and when the store is
+/// VAT registered, total = vatableSales + vatAmount + vatExemptSales (all zero
+/// otherwise). [lessVat] is the VAT taken off Senior/PWD items before their
+/// 20% discount (VAT-registered stores only). [clientRequestId] makes a
+/// retried checkout return the first sale instead of charging twice.
+model Sale {
+  id                  String               @id @default(cuid())
+  receiptNo           Int                  @unique @default(autoincrement())
+  clientRequestId     String?              @unique
+  status              SaleStatus           @default(COMPLETED)
+  cashierId           String
+  locationId          String
+  subtotal            Int
+  lessVat             Int                  @default(0)
+  discountTotal       Int
+  total               Int
+  vatRegistered       Boolean
+  vatableSales        Int                  @default(0)
+  vatAmount           Int                  @default(0)
+  vatExemptSales      Int                  @default(0)
+  orderDiscount       Int                  @default(0)
+  orderDiscountReason String?
+  specialDiscountType SpecialDiscountType?
+  specialDiscountIdNo String?
+  specialDiscountName String?
+  amountPaid          Int
+  change              Int
+  createdAt           DateTime             @default(now())
+  voidedAt            DateTime?
+  voidedById          String?
+  voidReason          String?
+
+  cashier        User            @relation("SaleCashier", fields: [cashierId], references: [id])
+  voidedBy       User?           @relation("SaleVoidedBy", fields: [voidedById], references: [id])
+  location       StockLocation   @relation(fields: [locationId], references: [id])
+  items          SaleItem[]
+  payments       Payment[]
+  refunds        Refund[]
+  stockMovements StockMovement[]
+
+  @@index([createdAt])
+  @@index([cashierId, createdAt])
+}
+
+/// One line. [quantity] is at the unit's precision; [lineTotal] is what the
+/// customer paid for it after every discount, including its share of the
+/// order discount, so refunds and VAT work line by line.
+model SaleItem {
+  id               String  @id @default(cuid())
+  saleId           String
+  variantId        String
+  productName      String
+  variantName      String
+  unitSymbol       String
+  unitPrecision    Int
+  sku              String?
+  quantity         Decimal @db.Decimal(12, 3)
+  unitPrice        Int
+  unitCost         Int?
+  lineDiscount     Int     @default(0)
+  specialDiscount  Int     @default(0)
+  orderDiscount    Int     @default(0)
+  lineTotal        Int
+  vatExempt        Boolean @default(false)
+  refundedQuantity Decimal @default(0) @db.Decimal(12, 3)
+  refundedAmount   Int     @default(0)
+  sortOrder        Int
+
+  sale        Sale           @relation(fields: [saleId], references: [id])
+  variant     ProductVariant @relation(fields: [variantId], references: [id])
+  refundItems RefundItem[]
+
+  @@index([saleId])
+  @@index([variantId])
+}
+
+/// How the sale was paid; a sale can be split. Only cash may exceed what's
+/// owed — the difference is the sale's change. [reference] is the GCash or
+/// card transaction number.
+model Payment {
+  id        String        @id @default(cuid())
+  saleId    String
+  method    PaymentMethod
+  amount    Int
+  reference String?
+
+  sale Sale @relation(fields: [saleId], references: [id])
+
+  @@index([saleId])
+}
+
+/// Money and goods returned for some of a sale's items. Admin only.
+model Refund {
+  id          String        @id @default(cuid())
+  saleId      String
+  amount      Int
+  method      PaymentMethod @default(CASH)
+  reason      String
+  createdById String
+  createdAt   DateTime      @default(now())
+
+  sale      Sale         @relation(fields: [saleId], references: [id])
+  createdBy User         @relation(fields: [createdById], references: [id])
+  items     RefundItem[]
+
+  @@index([saleId])
+}
+
+model RefundItem {
+  id         String  @id @default(cuid())
+  refundId   String
+  saleItemId String
+  quantity   Decimal @db.Decimal(12, 3)
+  amount     Int
+
+  refund   Refund   @relation(fields: [refundId], references: [id])
+  saleItem SaleItem @relation(fields: [saleItemId], references: [id])
+
+  @@index([refundId])
+  @@index([saleItemId])
+}
+
+// ─── Store ──────────────────────────────────────────────────────────────────
+
+/// The store's own details, printed on receipts. One row (id 1); admins edit
+/// it. Until it exists the API falls back to defaults, so nothing breaks
+/// before the seed or an admin fills it in. [receiptHeader] is extra lines
+/// under the address (branch, opening hours); [logoFile] prints above the name.
+///
+/// The BIR registration details are whatever the store's registration says
+/// its invoices must show, as the store types them: [invoiceTitle] (e.g.
+/// "SALES INVOICE"), the machine's [machineId] (MIN) and [serialNo] at the
+/// top, [ptuNo] / [ptuDateIssued] and the POS [providerDetails] (name, TIN,
+/// accreditation) at the bottom, and a closing [invoiceNotice]. Each prints
+/// only when set. [showZeroRated] keeps the "Zero-Rated Sales" line on VAT
+/// receipts even though the store never has any.
+model StoreProfile {
+  id               Int       @id @default(1)
+  name             String
+  address          String?
+  tin              String?
+  phone            String?
+  receiptHeader    String?
+  receiptFooter    String?
+  logoFileId       String?   @unique
+  invoiceTitle     String?
+  machineId        String?
+  serialNo         String?
+  ptuNo            String?
+  ptuDateIssued    String?
+  providerDetails  String?
+  invoiceNotice    String?
+  showZeroRated    Boolean   @default(true)
+  updatedAt        DateTime  @updatedAt
+  /// When and by whom the details above were last saved (not the setup
+  /// below, which has its own): what the Settings page shows, and what a
+  /// save checks against so two admins can't silently overwrite each other.
+  detailsUpdatedAt DateTime?
+  updatedById      String?
+
+  /// Store setup: how the store sells. Changed by admins in Settings (never in
+  /// the server's environment). VAT on: sales record VATable sales / 12% VAT /
+  /// VAT-exempt amounts, and Senior/PWD items have VAT removed before their
+  /// discount. Each sale keeps its own copy, so changing it never rewrites past
+  /// sales. Negative stock on: sales and adjustments may go below what's on hand.
+  vatRegistered      Boolean   @default(false)
+  allowNegativeStock Boolean   @default(false)
+  setupUpdatedAt     DateTime?
+  setupUpdatedById   String?
+
+  logoFile       File? @relation(fields: [logoFileId], references: [id], onDelete: SetNull)
+  updatedBy      User? @relation("StoreDetailsUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  setupUpdatedBy User? @relation("StoreSetupUpdatedBy", fields: [setupUpdatedById], references: [id], onDelete: SetNull)
 }
