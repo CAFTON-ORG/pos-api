@@ -110,6 +110,14 @@ describe("Analytics", () => {
       expect((await report(admin, "range=30d")).body.message.daily).to.have.length(30);
     });
 
+    it("reports today alone, next to yesterday", async () => {
+      const { range, daily, summary } = (await report(admin, "range=1d")).body.message;
+      expect(range).to.equal("1d");
+      const today = new Intl.DateTimeFormat("en-CA", { timeZone: STORE_TIMEZONE }).format(new Date());
+      expect(daily).to.deep.equal([{ date: today, revenue: 32500, transactions: 3 }]);
+      expect(summary.revenue).to.deep.equal({ value: 32500, previous: 0 });
+    });
+
     it("averages each hour over the days of the range", async () => {
       const { hourly } = (await report(admin)).body.message;
       const hour = Number(

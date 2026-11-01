@@ -1,7 +1,7 @@
 import AnalyticsRepo, { ReportWindow } from "../repositories/analytics.repository";
 import { STORE_TIMEZONE } from "../config";
 
-export const RANGES = { "7d": 7, "30d": 30, "90d": 90 } as const;
+export const RANGES = { "1d": 1, "7d": 7, "30d": 30, "90d": 90 } as const;
 export type AnalyticsRange = keyof typeof RANGES;
 export type AnalyticsScope = "store" | "mine";
 
@@ -25,7 +25,7 @@ function datesEndingToday(days: number, timezone: string) {
 }
 
 /**
- * The dashboard's sales report for the last 7, 30 or 90 days next to the
+ * The dashboard's sales report for today or the last 7, 30 or 90 days next to the
  * same-length period before. Money is centavos. Voided sales don't count and
  * refunds come off; days and hours are the store's (STORE_TIMEZONE).
  */
