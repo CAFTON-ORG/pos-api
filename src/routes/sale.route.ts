@@ -10,7 +10,9 @@ router.use(validSession);
 
 router.post("/", SaleCtrl.checkout);
 router.get("/", SaleCtrl.list);
-// Before /:id, so "receipt" isn't read as a sale id.
+// Before /:id, so "summary", "export" and "receipt" aren't read as sale ids.
+router.get("/summary", SaleCtrl.summary);
+router.get("/export", SaleCtrl.export);
 router.get("/receipt/:receiptNo", SaleCtrl.getByReceiptNo);
 router.get("/:id", SaleCtrl.get);
 router.post("/:id/void", requireRole("ADMIN"), SaleCtrl.void);

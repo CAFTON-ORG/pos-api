@@ -1,4 +1,4 @@
-import UserRepo from "../repositories/user.repository";
+import UserRepo, { type EmployeeSort } from "../repositories/user.repository";
 import AuthService from "./auth.service";
 import RedisUtil from "../utils/redis.util";
 import RedisKeys, { INVITE_TTL_SECONDS } from "../utils/redis-keys.util";
@@ -14,17 +14,45 @@ import type { Permission, Role, User, UserStatus } from "../generated/prisma/cli
 const NOT_FOUND = "Employee not found.";
 
 export default class EmployeeService {
-  static async list(params: { page: number; pageSize: number; search?: string; role?: Role; status?: UserStatus }) {
+  static async list(params: {
+    page: number;
+    pageSize: number;
+    search?: string;
+    role?: Role;
+    status?: UserStatus;
+    sort?: EmployeeSort;
+    dir?: "asc" | "desc";
+  }) {
     const { items, total } = await UserRepo.listPaginated(params);
     return { items, total, page: params.page, pageSize: params.pageSize };
   }
 
-  /** Creates an INVITED account and emails them a set-password link. */
-  static async invite(input: { email: string; name: string; role: Role }) {
+  /** `{ INVITED, ACTIVE, DISABLED }` for the same search and role as the list, for the status filter. */
+  static async counts(params: { search?: string; role?: Role }) {
+    return UserRepo.countByStatus(params);
+  }
+
+  static async get(id: string) {
+    const user = await UserRepo.findPublicById(id);
+    if (!user) throw new ApiError(404, NOT_FOUND);
+    return user;
+  }
+
+  /**
+   * Creates an INVITED account and emails them a set-password link.
+   * `permissions` only means something for an employee; admins have everything.
+   */
+  static async invite(input: { email: string; name: string; role: Role; permissions?: Permission[] }) {
     const email = AuthService.normalizeEmail(input.email);
     if (await UserRepo.findByEmail(email)) throw new ApiError(409, "An account with that email already exists.");
 
-    const user = await UserRepo.create({ email, name: input.name.trim(), role: input.role, status: "INVITED" });
+    const user = await UserRepo.create({
+      email,
+      name: input.name.trim(),
+      role: input.role,
+      status: "INVITED",
+      permissions: input.role === "EMPLOYEE" ? (input.permissions ?? []) : [],
+    });
     const inviteSent = await this.sendInvite(user);
 
     return { user: await UserRepo.findPublicById(user.id), inviteSent };

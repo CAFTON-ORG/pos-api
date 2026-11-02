@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import Joi from "joi";
 import SaleService, { SalesViewer } from "../services/sale.service";
+import type { SaleFilters } from "../repositories/sale.repository";
 import PaginationUtil from "../utils/pagination.util";
 import PermissionUtil from "../utils/permission.util";
 import ApiError from "../utils/api-error.util";
@@ -57,6 +58,20 @@ const checkoutSchema = Joi.object({
     .required(),
 });
 
+const filtersSchema = Joi.object({
+  status: Joi.string().valid(...STATUSES),
+  cashierId: Joi.string(),
+  method: Joi.string().valid(...METHODS),
+  from: Joi.date().iso(),
+  to: Joi.date().iso(),
+});
+
+/** The filters the list, its summary and its export share, from the query string. */
+function filtersOf(req: Request): { value: SaleFilters; error?: Joi.ValidationError } {
+  const { status, cashierId, method, from, to } = req.query;
+  return filtersSchema.validate({ status, cashierId, method, from, to });
+}
+
 function viewerOf(req: Request): SalesViewer {
   const user = req.user!;
   return {
@@ -86,27 +101,36 @@ export default class SaleCtrl {
   }
 
   static async list(req: Request, res: Response) {
-    const { status, cashierId, from, to } = req.query;
-
-    const schema = Joi.object({
-      status: Joi.string().valid(...STATUSES),
-      cashierId: Joi.string(),
-      from: Joi.date().iso(),
-      to: Joi.date().iso(),
-    });
-
-    const { value, error } = schema.validate({ status, cashierId, from, to });
+    const { value, error } = filtersOf(req);
     if (error) return res.status(400).json({ message: error.message });
 
     try {
-      const result = await SaleService.list(viewerOf(req), {
-        ...PaginationUtil.parse(req.query),
-        status: value.status,
-        cashierId: value.cashierId,
-        from: value.from,
-        to: value.to,
-      });
+      const result = await SaleService.list(viewerOf(req), { ...PaginationUtil.parse(req.query), ...value });
       return res.json({ message: result });
+    } catch (error) {
+      return ApiError.send(res, error);
+    }
+  }
+
+  /** Totals for the same filters as the list. */
+  static async summary(req: Request, res: Response) {
+    const { value, error } = filtersOf(req);
+    if (error) return res.status(400).json({ message: error.message });
+
+    try {
+      return res.json({ message: await SaleService.summary(viewerOf(req), value) });
+    } catch (error) {
+      return ApiError.send(res, error);
+    }
+  }
+
+  /** Every sale matching the filters (up to a limit), as rows for a CSV. */
+  static async export(req: Request, res: Response) {
+    const { value, error } = filtersOf(req);
+    if (error) return res.status(400).json({ message: error.message });
+
+    try {
+      return res.json({ message: await SaleService.export(viewerOf(req), value) });
     } catch (error) {
       return ApiError.send(res, error);
     }

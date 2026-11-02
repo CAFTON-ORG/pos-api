@@ -240,6 +240,33 @@ describe("Sales", () => {
       expect((await request(app).get("/api/sales/receipt/abc").set("Authorization", cashier())).status).to.equal(400);
     });
 
+    it("sums, filters and exports the same sales the list shows", async () => {
+      const gum = await item("Gum", 500, null);
+      await checkout({ items: [{ variantId: gum, quantity: "2" }], payments: cash(1000) });
+      await checkout({ items: [{ variantId: gum, quantity: "1" }], payments: cash(500) }, otherCashier());
+      const voided = await checkout({ items: [{ variantId: gum, quantity: "1" }], payments: cash(500) });
+      await request(app)
+        .post(`/api/sales/${voided.body.message.id}/void`)
+        .set("Authorization", admin())
+        .send({ reason: "Wrong items" });
+
+      const summary = (await request(app).get("/api/sales/summary").set("Authorization", admin())).body.message;
+      expect(summary).to.include({ sales: 2, gross: 1500, refunded: 0, net: 1500, average: 750, voided: 1, voidedTotal: 500 });
+
+      // An employee's totals are only their own, whatever cashier they ask for.
+      const mine = await request(app).get("/api/sales/summary?cashierId=emp-2").set("Authorization", cashier());
+      expect(mine.body.message).to.include({ sales: 1, net: 1000, voided: 1 });
+
+      const byMethod = await request(app).get("/api/sales?method=GCASH").set("Authorization", admin());
+      expect(byMethod.body.message.total).to.equal(0);
+      expect((await request(app).get("/api/sales?method=BITCOIN").set("Authorization", admin())).status).to.equal(400);
+
+      const exported = (await request(app).get("/api/sales/export").set("Authorization", admin())).body.message;
+      expect(exported.truncated).to.equal(false);
+      expect(exported.rows).to.have.length(3);
+      expect(exported.rows[0]).to.include({ status: "VOIDED", total: 500, refunded: 0, items: 1 });
+    });
+
     it("voids a sale and puts the stock back, once", async () => {
       const milk = await item("Milk", 9000, "10");
       const sale = (await checkout({ items: [{ variantId: milk, quantity: "4" }], payments: cash(36000) })).body.message;
