@@ -10,6 +10,8 @@ const router = express.Router();
 router.use(validSession, requireRole("ADMIN"));
 
 router.get("/employees", EmployeeCtrl.list);
+router.get("/employees/counts", EmployeeCtrl.counts);
+router.get("/employees/:id", EmployeeCtrl.get);
 router.post("/employees", EmployeeCtrl.invite);
 router.patch("/employees/:id", EmployeeCtrl.update);
 router.post("/employees/:id/resend-invite", EmployeeCtrl.resendInvite);

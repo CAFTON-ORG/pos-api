@@ -1,6 +1,6 @@
 import prisma from "../utils/prisma";
 import { unitFields } from "./unit.repository";
-import type { Prisma, SaleStatus } from "../generated/prisma/client";
+import type { PaymentMethod, Prisma, SaleStatus } from "../generated/prisma/client";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -16,6 +16,25 @@ export const saleDetail = {
 } satisfies Prisma.SaleInclude;
 
 export type SaleDetail = Prisma.SaleGetPayload<{ include: typeof saleDetail }>;
+
+/** What the sales list, its summary and its export can be narrowed to. `to` is exclusive. */
+export type SaleFilters = {
+  cashierId?: string;
+  status?: SaleStatus;
+  method?: PaymentMethod;
+  from?: Date;
+  to?: Date;
+};
+
+/** The same filters, as a query: one place, so the list, summary and export always agree. */
+function saleWhere({ cashierId, status, method, from, to }: SaleFilters): Prisma.SaleWhereInput {
+  return {
+    cashierId,
+    status,
+    ...(method && { payments: { some: { method } } }),
+    ...((from || to) && { createdAt: { ...(from && { gte: from }), ...(to && { lt: to }) } }),
+  };
+}
 
 export default class SaleRepo {
   static async findById(id: string, db: Db = prisma): Promise<SaleDetail | null> {
@@ -48,26 +67,8 @@ export default class SaleRepo {
     });
   }
 
-  static async listPaginated({
-    page,
-    pageSize,
-    cashierId,
-    status,
-    from,
-    to,
-  }: {
-    page: number;
-    pageSize: number;
-    cashierId?: string;
-    status?: SaleStatus;
-    from?: Date;
-    to?: Date;
-  }) {
-    const where: Prisma.SaleWhereInput = {
-      cashierId,
-      status,
-      ...((from || to) && { createdAt: { ...(from && { gte: from }), ...(to && { lt: to }) } }),
-    };
+  static async listPaginated({ page, pageSize, ...filters }: { page: number; pageSize: number } & SaleFilters) {
+    const where = saleWhere(filters);
 
     const [items, total] = await prisma.$transaction([
       prisma.sale.findMany({
@@ -85,6 +86,45 @@ export default class SaleRepo {
     ]);
 
     return { items, total };
+  }
+
+  /**
+   * Totals for every sale matching the filters, for the Sales page's summary.
+   * Voided sales are only counted: they never took money. Refunds are summed
+   * over the sales that weren't voided.
+   */
+  static async summary(filters: SaleFilters) {
+    const where = saleWhere(filters);
+    const kept: Prisma.SaleWhereInput = { AND: [where, { status: { not: "VOIDED" } }] };
+
+    const [byStatus, refunds] = await Promise.all([
+      prisma.sale.groupBy({ by: ["status"], where, _count: { _all: true }, _sum: { total: true } }),
+      prisma.refund.aggregate({ where: { sale: kept }, _sum: { amount: true }, _count: { _all: true } }),
+    ]);
+
+    return { byStatus, refunded: refunds._sum.amount ?? 0, refunds: refunds._count._all };
+  }
+
+  /** Every sale matching the filters, newest first, with what an export needs. At most `limit`. */
+  static async exportRows(filters: SaleFilters, limit: number) {
+    return prisma.sale.findMany({
+      where: saleWhere(filters),
+      orderBy: { receiptNo: "desc" },
+      take: limit,
+      select: {
+        receiptNo: true,
+        createdAt: true,
+        status: true,
+        subtotal: true,
+        discountTotal: true,
+        vatAmount: true,
+        total: true,
+        cashier: { select: { name: true } },
+        payments: { select: { method: true } },
+        refunds: { select: { amount: true } },
+        _count: { select: { items: true } },
+      },
+    });
   }
 
   /** Holds the sale until the transaction ends, so a void and a refund can't overlap. */

@@ -1,5 +1,5 @@
 import prisma from "../utils/prisma";
-import SaleRepo, { SaleDetail } from "../repositories/sale.repository";
+import SaleRepo, { SaleDetail, type SaleFilters } from "../repositories/sale.repository";
 import StockLocationRepo from "../repositories/stock-location.repository";
 import StockRepo from "../repositories/stock.repository";
 import QuantityUtil from "../utils/quantity.util";
@@ -155,15 +155,8 @@ export default class SaleService {
     }
   }
 
-  static async list(
-    viewer: SalesViewer,
-    params: { page: number; pageSize: number; cashierId?: string; status?: SaleStatus; from?: Date; to?: Date },
-  ) {
-    const { items, total } = await SaleRepo.listPaginated({
-      ...params,
-      // Employees see their own sales, whatever they ask for.
-      cashierId: viewer.isAdmin ? params.cashierId : viewer.id,
-    });
+  static async list(viewer: SalesViewer, params: { page: number; pageSize: number } & SaleFilters) {
+    const { items, total } = await SaleRepo.listPaginated({ ...params, ...this.scoped(viewer, params) });
 
     return {
       items: items.map((sale) => ({
@@ -179,6 +172,60 @@ export default class SaleService {
       total,
       page: params.page,
       pageSize: params.pageSize,
+    };
+  }
+
+  /** Employees see their own sales, whatever cashier they ask for. */
+  private static scoped(viewer: SalesViewer, filters: SaleFilters): SaleFilters {
+    return { ...filters, cashierId: viewer.isAdmin ? filters.cashierId : viewer.id };
+  }
+
+  /**
+   * Totals for the sales the list would show with the same filters. Money is
+   * centavos. `net` is what was taken and kept: sales minus refunds, voided
+   * sales left out (they're only counted).
+   */
+  static async summary(viewer: SalesViewer, filters: SaleFilters) {
+    const { byStatus, refunded, refunds } = await SaleRepo.summary(this.scoped(viewer, filters));
+    const voided = byStatus.find((g) => g.status === "VOIDED");
+    const kept = byStatus.filter((g) => g.status !== "VOIDED");
+    const sales = kept.reduce((sum, g) => sum + g._count._all, 0);
+    const gross = kept.reduce((sum, g) => sum + (g._sum.total ?? 0), 0);
+    const net = gross - refunded;
+
+    return {
+      sales,
+      gross,
+      refunded,
+      refunds,
+      net,
+      average: sales ? Math.round(net / sales) : 0,
+      voided: voided?._count._all ?? 0,
+      voidedTotal: voided?._sum.total ?? 0,
+    };
+  }
+
+  /** The most rows one export holds; past it the export says it was cut short. */
+  static readonly EXPORT_LIMIT = 5000;
+
+  /** Every sale matching the filters as flat rows for a spreadsheet, newest first. Money is centavos. */
+  static async export(viewer: SalesViewer, filters: SaleFilters) {
+    const rows = await SaleRepo.exportRows(this.scoped(viewer, filters), this.EXPORT_LIMIT + 1);
+    return {
+      truncated: rows.length > this.EXPORT_LIMIT,
+      rows: rows.slice(0, this.EXPORT_LIMIT).map((sale) => ({
+        receiptNo: sale.receiptNo,
+        createdAt: sale.createdAt,
+        cashier: sale.cashier.name,
+        items: sale._count.items,
+        paymentMethods: [...new Set(sale.payments.map((p) => p.method))],
+        status: sale.status,
+        subtotal: sale.subtotal,
+        discount: sale.discountTotal,
+        vat: sale.vatAmount,
+        total: sale.total,
+        refunded: sale.refunds.reduce((sum, r) => sum + r.amount, 0),
+      })),
     };
   }
 

@@ -95,6 +95,38 @@ describe("Auth", () => {
       expect(res.status).to.equal(400);
     });
 
+    it("rejects an unknown employee sort or direction", async () => {
+      const admin = bearer("ADMIN");
+      expect((await request(app).get("/api/admin/employees?sort=salary").set("Authorization", admin)).status).to.equal(
+        400,
+      );
+      expect((await request(app).get("/api/admin/employees?dir=up").set("Authorization", admin)).status).to.equal(400);
+    });
+
+    it("validates the role filter on the status counts", async () => {
+      const res = await request(app).get("/api/admin/employees/counts?role=NOPE").set("Authorization", bearer("ADMIN"));
+      expect(res.status).to.equal(400);
+    });
+
+    it("keeps the counts and single-employee reads admin-only", async () => {
+      const token = bearer("EMPLOYEE");
+      const checks = [
+        request(app).get("/api/admin/employees/counts").set("Authorization", token),
+        request(app).get("/api/admin/employees/x").set("Authorization", token),
+      ];
+      for (const res of await Promise.all(checks)) expect(res.status).to.equal(403);
+    });
+
+    it("rejects inviting someone with an unknown or repeated permission", async () => {
+      const send = (permissions: unknown) =>
+        request(app)
+          .post("/api/admin/employees")
+          .set("Authorization", bearer("ADMIN"))
+          .send({ email: "cashier@cafton.com", name: "Cashier", role: "EMPLOYEE", permissions });
+      expect((await send(["INVENTORY_DELETE"])).status).to.equal(400);
+      expect((await send(["COST_VIEW", "COST_VIEW"])).status).to.equal(400);
+    });
+
     it("requires a name or role when editing an employee", async () => {
       const res = await request(app).patch("/api/admin/employees/x").set("Authorization", bearer("ADMIN")).send({});
       expect(res.status).to.equal(400);

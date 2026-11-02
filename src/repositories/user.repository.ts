@@ -18,6 +18,21 @@ const publicFields = {
 
 export type PublicUser = Prisma.UserGetPayload<{ select: typeof publicFields }>;
 
+export const EMPLOYEE_SORTS = ["created", "name", "lastLogin"] as const;
+export type EmployeeSort = (typeof EMPLOYEE_SORTS)[number];
+
+/** Name or email contains the term, ignoring case. */
+function searchWhere(search?: string): Prisma.UserWhereInput {
+  return search
+    ? {
+        OR: [
+          { email: { contains: search, mode: "insensitive" } },
+          { name: { contains: search, mode: "insensitive" } },
+        ],
+      }
+    : {};
+}
+
 export default class UserRepo {
   static async findById(id: string) {
     return prisma.user.findUnique({ where: { id }, include: withAuths });
@@ -45,29 +60,33 @@ export default class UserRepo {
     search,
     role,
     status,
+    sort = "created",
+    dir = "desc",
   }: {
     page: number;
     pageSize: number;
     search?: string;
     role?: Role;
     status?: UserStatus;
+    sort?: EmployeeSort;
+    dir?: "asc" | "desc";
   }) {
-    const where: Prisma.UserWhereInput = {
-      role,
-      status,
-      ...(search && {
-        OR: [
-          { email: { contains: search, mode: "insensitive" } },
-          { name: { contains: search, mode: "insensitive" } },
-        ],
-      }),
-    };
+    const where: Prisma.UserWhereInput = { role, status, ...searchWhere(search) };
+
+    // Every sort ends on the id, so pages never overlap or skip someone.
+    const orderBy: Prisma.UserOrderByWithRelationInput[] =
+      sort === "name"
+        ? [{ name: dir }, { id: "asc" }]
+        : sort === "lastLogin"
+          ? // Never signed in goes last either way: it's the least useful end of the list.
+            [{ lastLoginAt: { sort: dir, nulls: "last" } }, { id: "asc" }]
+          : [{ createdAt: dir }, { id: "asc" }];
 
     const [items, total] = await prisma.$transaction([
       prisma.user.findMany({
         where,
         select: publicFields,
-        orderBy: { createdAt: "desc" },
+        orderBy,
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
@@ -77,11 +96,24 @@ export default class UserRepo {
     return { items, total };
   }
 
+  /** How many accounts are in each status, among those matching `search` and `role`. */
+  static async countByStatus({ search, role }: { search?: string; role?: Role }) {
+    const rows = await prisma.user.groupBy({
+      by: ["status"],
+      where: { role, ...searchWhere(search) },
+      _count: { _all: true },
+    });
+    const counts: Record<UserStatus, number> = { INVITED: 0, ACTIVE: 0, DISABLED: 0 };
+    for (const row of rows) counts[row.status] = row._count._all;
+    return counts;
+  }
+
   static async create(input: {
     email: string;
     name: string;
     role: Role;
     status: UserStatus;
+    permissions?: Permission[];
     auth?: Prisma.UserAuthCreateWithoutUserInput;
   }) {
     const { auth, ...user } = input;

@@ -5,6 +5,7 @@ import app from "../src/app";
 import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
 import { hasTestDatabase, resetDatabase } from "./db";
+import prisma from "../src/utils/prisma";
 
 describe("Sorting", () => {
   const originalUseConnection = RedisUtil.useConnection;
@@ -97,6 +98,40 @@ describe("Sorting", () => {
       expect(names(await get("/api/inventory?sort=value&dir=desc", stocker))).to.deep.equal(urgency);
       // Default: out of stock, then low (Dates 1, Bread 2), then the rest.
       expect(urgency).to.deep.equal(["Bread", "Dates", "Apples", "Coffee"]);
+    });
+
+    describe("employees", () => {
+      before(async () => {
+        await prisma.user.update({ where: { id: "admin-1" }, data: { name: "Zed", lastLoginAt: new Date(Date.now() - 60_000) } });
+        await prisma.user.update({ where: { id: "emp-1" }, data: { name: "Ana", lastLoginAt: new Date() } });
+        await prisma.user.create({
+          data: { id: "emp-2", email: "emp-2@test.local", name: "Mia", role: "EMPLOYEE", status: "INVITED" },
+        });
+      });
+
+      it("sorts by name (A→Z by default) and by last sign-in, never-signed-in last both ways", async () => {
+        expect(names(await get("/api/admin/employees?sort=name"))).to.deep.equal(["Ana", "Mia", "Zed"]);
+        expect(names(await get("/api/admin/employees?sort=lastLogin"))).to.deep.equal(["Ana", "Zed", "Mia"]);
+        expect(names(await get("/api/admin/employees?sort=lastLogin&dir=asc"))).to.deep.equal(["Zed", "Ana", "Mia"]);
+      });
+
+      it("counts each status for the same search and role as the list", async () => {
+        expect((await get("/api/admin/employees/counts")).body.message).to.deep.equal({
+          INVITED: 1,
+          ACTIVE: 2,
+          DISABLED: 0,
+        });
+        expect((await get("/api/admin/employees/counts?role=EMPLOYEE&search=mi")).body.message).to.deep.equal({
+          INVITED: 1,
+          ACTIVE: 0,
+          DISABLED: 0,
+        });
+      });
+
+      it("reads one employee, or 404s", async () => {
+        expect((await get("/api/admin/employees/emp-2")).body.message.name).to.equal("Mia");
+        expect((await get("/api/admin/employees/nobody")).status).to.equal(404);
+      });
     });
   });
 });
