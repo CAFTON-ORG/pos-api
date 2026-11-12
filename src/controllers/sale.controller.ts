@@ -5,6 +5,8 @@ import type { SaleFilters } from "../repositories/sale.repository";
 import PaginationUtil from "../utils/pagination.util";
 import PermissionUtil from "../utils/permission.util";
 import ApiError from "../utils/api-error.util";
+import LocationService from "../services/location.service";
+import { locationIdSchema, locationViewerOf } from "./location.controller";
 
 const METHODS = ["CASH", "GCASH", "CARD", "OTHER"];
 const STATUSES = ["COMPLETED", "PARTIALLY_REFUNDED", "REFUNDED", "VOIDED"];
@@ -17,6 +19,9 @@ const quantity = Joi.string().trim().min(1).max(20);
 
 const checkoutSchema = Joi.object({
   clientRequestId: Joi.string().guid().allow(null),
+  // The store it's rung up at; the cashier's default location when left out.
+  locationId: locationIdSchema,
+  customerId: Joi.string().trim().min(1).max(40).allow(null),
   items: Joi.array()
     .items(
       Joi.object({
@@ -61,6 +66,8 @@ const checkoutSchema = Joi.object({
 const filtersSchema = Joi.object({
   status: Joi.string().valid(...STATUSES),
   cashierId: Joi.string(),
+  locationId: Joi.string(),
+  customerId: Joi.string(),
   method: Joi.string().valid(...METHODS),
   from: Joi.date().iso(),
   to: Joi.date().iso(),
@@ -68,8 +75,8 @@ const filtersSchema = Joi.object({
 
 /** The filters the list, its summary and its export share, from the query string. */
 function filtersOf(req: Request): { value: SaleFilters; error?: Joi.ValidationError } {
-  const { status, cashierId, method, from, to } = req.query;
-  return filtersSchema.validate({ status, cashierId, method, from, to });
+  const { status, cashierId, locationId, customerId, method, from, to } = req.query;
+  return filtersSchema.validate({ status, cashierId, locationId, customerId, method, from, to });
 }
 
 function viewerOf(req: Request): SalesViewer {
@@ -87,14 +94,32 @@ export default class SaleCtrl {
     if (error) return res.status(400).json({ message: error.message });
 
     try {
+      const location = await LocationService.resolve(locationViewerOf(req), value.locationId, "sell");
       const sale = await SaleService.checkout(viewerOf(req), {
         clientRequestId: value.clientRequestId ?? null,
+        locationId: location.id,
+        customerId: value.customerId ?? null,
         items: value.items,
         orderDiscount: value.orderDiscount ?? null,
         specialDiscount: value.specialDiscount ?? null,
         payments: value.payments.map((p: any) => ({ ...p, reference: p.reference || null })),
       });
       return res.status(201).json({ message: sale });
+    } catch (error) {
+      return ApiError.send(res, error);
+    }
+  }
+
+  /** Admin only: attach, change or (null) remove a past sale's customer. */
+  static async setCustomer(req: Request, res: Response) {
+    const { value, error } = Joi.object({ customerId: Joi.string().trim().min(1).max(40).allow(null).required() }).validate(
+      req.body ?? {},
+      { stripUnknown: true },
+    );
+    if (error) return res.status(400).json({ message: error.message });
+
+    try {
+      return res.json({ message: await SaleService.setCustomer(viewerOf(req), req.params.id, value.customerId) });
     } catch (error) {
       return ApiError.send(res, error);
     }

@@ -15,6 +15,8 @@ export type ReportWindow = {
   /** Days back from today where it ends, exclusive (-1 = through the end of today). */
   toDaysAgo: number;
   cashierId?: string;
+  /** Only sales rung up at this location. */
+  locationId?: string;
 };
 
 const num = (value: bigint | number | Prisma.Decimal | null) => Number(value ?? 0);
@@ -29,7 +31,8 @@ function where(w: ReportWindow) {
     "s"."status" <> 'VOIDED'
     AND ${localTime(w.timezone)} >= ${today} - make_interval(days => ${w.fromDaysAgo}::int)
     AND ${localTime(w.timezone)} < ${today} - make_interval(days => ${w.toDaysAgo}::int)
-    ${w.cashierId ? Prisma.sql`AND "s"."cashierId" = ${w.cashierId}` : Prisma.empty}`;
+    ${w.cashierId ? Prisma.sql`AND "s"."cashierId" = ${w.cashierId}` : Prisma.empty}
+    ${w.locationId ? Prisma.sql`AND "s"."locationId" = ${w.locationId}` : Prisma.empty}`;
 }
 
 /** Each sale with what was kept of it after refunds. */

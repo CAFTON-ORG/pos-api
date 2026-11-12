@@ -9,6 +9,8 @@ import ApiError from "../utils/api-error.util";
 import logger from "../utils/logger";
 import { isDev, WEB_APP_URL } from "../config";
 import PermissionUtil from "../utils/permission.util";
+import LocationService from "./location.service";
+import StockLocationRepo from "../repositories/stock-location.repository";
 import type { Permission, Role, User, UserStatus } from "../generated/prisma/client";
 
 const NOT_FOUND = "Employee not found.";
@@ -42,9 +44,17 @@ export default class EmployeeService {
    * Creates an INVITED account and emails them a set-password link.
    * `permissions` only means something for an employee; admins have everything.
    */
-  static async invite(input: { email: string; name: string; role: Role; permissions?: Permission[] }) {
+  static async invite(input: {
+    email: string;
+    name: string;
+    role: Role;
+    permissions?: Permission[];
+    locationIds?: string[];
+  }) {
     const email = AuthService.normalizeEmail(input.email);
     if (await UserRepo.findByEmail(email)) throw new ApiError(409, "An account with that email already exists.");
+    const locationIds =
+      input.role === "EMPLOYEE" && input.locationIds?.length ? await LocationService.assertAssignable(input.locationIds) : [];
 
     const user = await UserRepo.create({
       email,
@@ -53,6 +63,7 @@ export default class EmployeeService {
       status: "INVITED",
       permissions: input.role === "EMPLOYEE" ? (input.permissions ?? []) : [],
     });
+    if (locationIds.length > 0) await StockLocationRepo.setAssigned(user.id, locationIds);
     const inviteSent = await this.sendInvite(user);
 
     return { user: await UserRepo.findPublicById(user.id), inviteSent };
@@ -69,10 +80,18 @@ export default class EmployeeService {
   static async update(
     actingAdminId: string,
     id: string,
-    input: { name?: string; role?: Role; permissions?: Permission[] },
+    input: { name?: string; role?: Role; permissions?: Permission[]; locationIds?: string[] },
   ) {
     const user = await UserRepo.findById(id);
     if (!user) throw new ApiError(404, NOT_FOUND);
+    const role = input.role ?? user.role;
+    // Admins work everywhere and have no assigned locations; becoming one clears them.
+    const locationIds =
+      role === "ADMIN"
+        ? input.role === "ADMIN" || input.locationIds !== undefined
+          ? []
+          : undefined
+        : input.locationIds && (await LocationService.assertAssignable(input.locationIds));
 
     const roleChanged = input.role !== undefined && input.role !== user.role;
     if (roleChanged && user.role === "ADMIN") {
@@ -84,6 +103,7 @@ export default class EmployeeService {
       input.permissions !== undefined && !PermissionUtil.sameSet(input.permissions, user.permissions);
 
     await UserRepo.update(id, { name: input.name?.trim(), role: input.role, permissions: input.permissions });
+    if (locationIds !== undefined) await StockLocationRepo.setAssigned(id, locationIds);
     // Old access tokens still carry the old role and permissions; make them sign in again.
     if (roleChanged || permissionsChanged) await AuthService.revokeAll(id);
 

@@ -30,11 +30,11 @@ function datesEndingToday(days: number, timezone: string) {
  * refunds come off; days and hours are the store's (STORE_TIMEZONE).
  */
 export default class AnalyticsService {
-  static async sales(viewer: AnalyticsViewer, range: AnalyticsRange, requested: AnalyticsScope) {
+  static async sales(viewer: AnalyticsViewer, range: AnalyticsRange, requested: AnalyticsScope, locationId?: string) {
     const days = RANGES[range];
     // Employees get their own sales whatever they ask for; admins may look at just theirs.
     const scope: AnalyticsScope = viewer.isAdmin ? requested : "mine";
-    const base = { timezone: STORE_TIMEZONE, cashierId: scope === "mine" ? viewer.id : undefined };
+    const base = { timezone: STORE_TIMEZONE, cashierId: scope === "mine" ? viewer.id : undefined, locationId };
     const current: ReportWindow = { ...base, fromDaysAgo: days - 1, toDaysAgo: -1 };
     const previous: ReportWindow = { ...base, fromDaysAgo: 2 * days - 1, toDaysAgo: days - 1 };
 

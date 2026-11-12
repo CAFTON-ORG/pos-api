@@ -95,7 +95,7 @@ describe("Inventory", () => {
     const adjust = (variantId: string, body: object, token = stocker()) =>
       request(app).post(`/api/inventory/variants/${variantId}/adjust`).set("Authorization", token).send(body);
 
-    it("restocks, and only someone who sees costs updates the item's cost", async () => {
+    it("restocks, and only someone who sees costs moves the item's (average) cost", async () => {
       const id = await item("Milk", "10");
 
       const res = await restock(id, { quantity: "5", unitCost: 9999, reason: "Delivery" });
@@ -103,8 +103,9 @@ describe("Inventory", () => {
       expect(res.body.message).to.include({ type: "RESTOCK", quantity: "5", balance: "15" });
       expect((await prisma.productVariant.findUniqueOrThrow({ where: { id } })).cost).to.equal(3000);
 
+      // Moving average: 15 on hand at ₱30.00 and 5 more at ₱32.00 → ₱30.50.
       await restock(id, { quantity: "5", unitCost: 3200 }, admin());
-      expect((await prisma.productVariant.findUniqueOrThrow({ where: { id } })).cost).to.equal(3200);
+      expect((await prisma.productVariant.findUniqueOrThrow({ where: { id } })).cost).to.equal(3050);
       expect(await onHand(id)).to.equal("20");
     });
 
@@ -179,7 +180,10 @@ describe("Inventory", () => {
       expect(low.body.message.items[0]).to.not.have.property("cost");
 
       const summary = await request(app).get("/api/inventory/summary").set("Authorization", admin());
-      expect(summary.body.message).to.deep.equal({ trackedItems: 3, lowStock: 1, outOfStock: 1, stockValue: 162000 });
+      expect(summary.body.message).to.deep.include({ trackedItems: 3, lowStock: 1, outOfStock: 1, stockValue: 162000 });
+      // Everything on hand added up, and value by category (none set here).
+      expect(summary.body.message.unitsOnHand).to.equal(54);
+      expect(summary.body.message.byCategory).to.deep.equal([{ category: null, items: 2, value: 162000 }]);
 
       const summaryNoCost = await request(app).get("/api/inventory/summary").set("Authorization", stocker());
       expect(summaryNoCost.body.message).to.not.have.property("stockValue");

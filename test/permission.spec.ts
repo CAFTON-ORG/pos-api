@@ -93,6 +93,31 @@ describe("Permissions", () => {
         .send({ permissions: [] });
       expect(res.status).to.equal(403);
     });
+
+    it("refuses a grant without the grants it needs", async () => {
+      const cases: [Permission[], string][] = [
+        [["PURCHASING_MANAGE"], "PURCHASING_MANAGE needs PURCHASING_VIEW."],
+        [["SUPPLIER_PAYMENTS", "PURCHASING_VIEW"], "SUPPLIER_PAYMENTS needs COST_VIEW."],
+        [["INVENTORY_TRANSFER"], "INVENTORY_TRANSFER needs INVENTORY_VIEW."],
+      ];
+      for (const [permissions, message] of cases) {
+        const res = await request(app)
+          .patch("/api/admin/employees/x")
+          .set("Authorization", bearer("ADMIN"))
+          .send({ permissions });
+        expect(res.status, permissions.join()).to.equal(400);
+        expect(res.body.message).to.equal(message);
+      }
+    });
+
+    it("checks requirements on invite too, for employees only", async () => {
+      const res = await request(app)
+        .post("/api/admin/employees")
+        .set("Authorization", bearer("ADMIN"))
+        .send({ email: "new@example.com", name: "New", role: "EMPLOYEE", permissions: ["SUPPLIER_PAYMENTS"] });
+      expect(res.status).to.equal(400);
+      expect(res.body.message).to.equal("SUPPLIER_PAYMENTS needs PURCHASING_VIEW and COST_VIEW.");
+    });
   });
 
   describe("PermissionUtil", () => {
@@ -104,6 +129,15 @@ describe("Permissions", () => {
     it("compares grants ignoring order", () => {
       expect(PermissionUtil.sameSet(["COST_VIEW", "INVENTORY_VIEW"], ["INVENTORY_VIEW", "COST_VIEW"])).to.equal(true);
       expect(PermissionUtil.sameSet(["COST_VIEW"], ["COST_VIEW", "INVENTORY_VIEW"])).to.equal(false);
+    });
+
+    it("knows which grants need others", () => {
+      expect(PermissionUtil.missingRequirement([])).to.equal(null);
+      expect(PermissionUtil.missingRequirement(["INVENTORY_RESTOCK", "INVENTORY_VIEW"])).to.equal(null);
+      expect(
+        PermissionUtil.missingRequirement(["SUPPLIER_PAYMENTS", "PURCHASING_VIEW", "COST_VIEW", "PURCHASING_MANAGE"]),
+      ).to.equal(null);
+      expect(PermissionUtil.missingRequirement(["INVENTORY_ADJUST"])).to.equal("INVENTORY_ADJUST needs INVENTORY_VIEW.");
     });
 
     it("puts the granted permissions in the access token", () => {

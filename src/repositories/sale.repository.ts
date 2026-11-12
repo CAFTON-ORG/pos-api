@@ -6,6 +6,8 @@ type Db = Prisma.TransactionClient | typeof prisma;
 
 export const saleDetail = {
   cashier: { select: { id: true, name: true } },
+  customer: { select: { id: true, name: true, phone: true } },
+  location: { select: { id: true, name: true } },
   voidedBy: { select: { name: true } },
   items: { orderBy: { sortOrder: "asc" } },
   payments: true,
@@ -20,6 +22,8 @@ export type SaleDetail = Prisma.SaleGetPayload<{ include: typeof saleDetail }>;
 /** What the sales list, its summary and its export can be narrowed to. `to` is exclusive. */
 export type SaleFilters = {
   cashierId?: string;
+  locationId?: string;
+  customerId?: string;
   status?: SaleStatus;
   method?: PaymentMethod;
   from?: Date;
@@ -27,9 +31,11 @@ export type SaleFilters = {
 };
 
 /** The same filters, as a query: one place, so the list, summary and export always agree. */
-function saleWhere({ cashierId, status, method, from, to }: SaleFilters): Prisma.SaleWhereInput {
+function saleWhere({ cashierId, locationId, customerId, status, method, from, to }: SaleFilters): Prisma.SaleWhereInput {
   return {
     cashierId,
+    locationId,
+    customerId,
     status,
     ...(method && { payments: { some: { method } } }),
     ...((from || to) && { createdAt: { ...(from && { gte: from }), ...(to && { lt: to }) } }),
@@ -78,6 +84,8 @@ export default class SaleRepo {
         take: pageSize,
         include: {
           cashier: { select: { id: true, name: true } },
+          customer: { select: { id: true, name: true } },
+          location: { select: { id: true, name: true } },
           payments: { select: { method: true } },
           _count: { select: { items: true } },
         },

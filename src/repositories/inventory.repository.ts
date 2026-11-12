@@ -7,7 +7,7 @@ export type InventoryFilter = "all" | "low" | "out";
 export const INVENTORY_SORTS = ["urgency", "name", "quantity", "value"] as const;
 export type InventorySort = (typeof INVENTORY_SORTS)[number];
 
-/** One tracked variant and what's on hand of it at the default location. */
+/** One tracked variant and what's on hand of it at one location. */
 export type TrackedItem = {
   id: string;
   name: string;
@@ -38,18 +38,18 @@ type TrackedRow = {
   locationName: string | null;
 };
 
-// On hand at the store's location; a tracked variant with no level row yet has none.
+// On hand at the location asked about; a tracked variant with no level row there has none.
 const ON_HAND = Prisma.sql`COALESCE("sl"."quantity", 0)`;
 const IS_OUT = Prisma.sql`${ON_HAND} <= 0`;
 const IS_LOW = Prisma.sql`("v"."lowStockThreshold" IS NOT NULL AND ${ON_HAND} > 0 AND ${ON_HAND} <= "v"."lowStockThreshold")`;
 
-/** Active, tracked variants of active products, with their stock at the default location. */
-const FROM_TRACKED = Prisma.sql`
+/** Active, tracked variants of active products, with their stock at one location. */
+const fromTracked = (locationId: string) => Prisma.sql`
   FROM "ProductVariant" "v"
   JOIN "Product" "p" ON "p"."id" = "v"."productId"
   JOIN "Unit" "u" ON "u"."id" = "v"."unitId"
   LEFT JOIN "Category" "c" ON "c"."id" = "p"."categoryId"
-  LEFT JOIN "StockLocation" "loc" ON "loc"."isDefault" = true
+  LEFT JOIN "StockLocation" "loc" ON "loc"."id" = ${locationId}
   LEFT JOIN "StockLevel" "sl" ON "sl"."variantId" = "v"."id" AND "sl"."locationId" = "loc"."id"
   WHERE "v"."trackStock" = true AND "v"."status" = 'ACTIVE' AND "p"."status" = 'ACTIVE'`;
 
@@ -108,6 +108,7 @@ export default class InventoryRepo {
    */
   static async listTracked(
     params: {
+      locationId: string;
       search?: string;
       categoryId?: string;
       filter: InventoryFilter;
@@ -123,29 +124,47 @@ export default class InventoryRepo {
                "u"."id" AS "unitId", "u"."name" AS "unitName", "u"."symbol" AS "unitSymbol", "u"."precision" AS "unitPrecision",
                "p"."id" AS "productId", "p"."name" AS "productName", "c"."name" AS "category",
                "loc"."id" AS "locationId", "loc"."name" AS "locationName"
-        ${FROM_TRACKED} ${where}
+        ${fromTracked(params.locationId)} ${where}
         ORDER BY ${orderBy(params.sort, params.dir)}
         LIMIT ${params.pageSize} OFFSET ${PaginationUtil.offset(params)}`,
-      prisma.$queryRaw<{ total: bigint }[]>`SELECT COUNT(*) AS "total" ${FROM_TRACKED} ${where}`,
+      prisma.$queryRaw<{ total: bigint }[]>`SELECT COUNT(*) AS "total" ${fromTracked(params.locationId)} ${where}`,
     ]);
     return { items: rows.map(toItem), total: Number(count.total) };
   }
 
   /** The inventory tiles, counted in one query. Stock value is quantity × cost, nothing for stock below zero. */
-  static async summary() {
-    const [row] = await prisma.$queryRaw<{ tracked: bigint; low: bigint; out: bigint; value: Prisma.Decimal }[]>`
+  static async summary(locationId: string) {
+    const [row] = await prisma.$queryRaw<
+      { tracked: bigint; low: bigint; out: bigint; value: Prisma.Decimal; units: Prisma.Decimal }[]
+    >`
       SELECT COUNT(*) AS "tracked",
+             COALESCE(SUM(GREATEST(${ON_HAND}, 0)), 0) AS "units",
              COUNT(*) FILTER (WHERE ${IS_LOW}) AS "low",
              COUNT(*) FILTER (WHERE ${IS_OUT}) AS "out",
              COALESCE(SUM(CASE WHEN "v"."cost" IS NULL OR ${ON_HAND} <= 0 THEN 0
                                ELSE ROUND(${ON_HAND} * "v"."cost") END), 0) AS "value"
-      ${FROM_TRACKED}`;
+      ${fromTracked(locationId)}`;
     return {
       trackedItems: Number(row.tracked),
       lowStock: Number(row.low),
       outOfStock: Number(row.out),
       stockValue: Number(row.value),
+      /** Everything on hand added up, whatever its unit (pieces and kilos alike): a rough size, not a count. */
+      unitsOnHand: Number(row.units),
     };
+  }
+
+  /** Stock value and items in stock per category at one location, most valuable first. */
+  static async valueByCategory(locationId: string) {
+    const rows = await prisma.$queryRaw<{ category: string | null; items: bigint; value: Prisma.Decimal }[]>`
+      SELECT "c"."name" AS "category",
+             COUNT(*) FILTER (WHERE ${ON_HAND} > 0) AS "items",
+             COALESCE(SUM(CASE WHEN "v"."cost" IS NULL OR ${ON_HAND} <= 0 THEN 0
+                               ELSE ROUND(${ON_HAND} * "v"."cost") END), 0) AS "value"
+      ${fromTracked(locationId)}
+      GROUP BY "c"."name"
+      ORDER BY "value" DESC, "c"."name" ASC NULLS LAST`;
+    return rows.map((r) => ({ category: r.category, items: Number(r.items), value: Number(r.value) }));
   }
 
   static async findVariant(id: string) {
@@ -169,6 +188,8 @@ export default class InventoryRepo {
       select: {
         id: true,
         name: true,
+        sku: true,
+        cost: true,
         trackStock: true,
         status: true,
         unit: { select: unitFields },
@@ -185,7 +206,11 @@ export default class InventoryRepo {
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         skip: PaginationUtil.offset(page),
         take: page.pageSize,
-        include: { createdBy: { select: { name: true } }, approvedBy: { select: { name: true } } },
+        include: {
+          createdBy: { select: { name: true } },
+          approvedBy: { select: { name: true } },
+          location: { select: { id: true, name: true } },
+        },
       }),
       prisma.stockMovement.count({ where: { variantId } }),
     ]);

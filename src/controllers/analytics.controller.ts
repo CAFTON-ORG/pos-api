@@ -11,9 +11,12 @@ export default class AnalyticsCtrl {
         .valid(...Object.keys(RANGES))
         .default("30d"),
       scope: Joi.string().valid("store", "mine").default("store"),
+      // One store or warehouse's sales; every location when left out.
+      locationId: Joi.string().trim().min(1).max(40),
     });
 
-    const { value, error } = schema.validate({ range: req.query.range, scope: req.query.scope });
+    const { range, scope, locationId } = req.query;
+    const { value, error } = schema.validate({ range, scope, locationId });
     if (error) return res.status(400).json({ message: error.message });
 
     const user = req.user!;
@@ -26,6 +29,7 @@ export default class AnalyticsCtrl {
         },
         value.range,
         value.scope,
+        value.locationId,
       );
       return res.json({ message: report });
     } catch (error) {

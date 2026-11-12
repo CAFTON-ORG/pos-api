@@ -5,6 +5,7 @@ import StoreProfileRepo, {
 import StorageUtil from "../utils/storage.util";
 import ApiError from "../utils/api-error.util";
 import FileService from "./file.service";
+import NotificationService from "./notification.service";
 
 type StoredProfile = NonNullable<Awaited<ReturnType<typeof StoreProfileRepo.find>>>;
 type Db = Parameters<typeof StoreProfileRepo.findSetup>[0];
@@ -66,7 +67,20 @@ export default class SettingsService {
   }
 
   static async updateSetup(userId: string, input: Partial<StoreSetupFields>) {
+    const before = await this.setup();
     const saved = await StoreProfileRepo.saveSetup(input, userId);
+
+    // How the store sells changed: tell the other admins, in words.
+    const changes: string[] = [];
+    if (input.vatRegistered !== undefined && input.vatRegistered !== before.vatRegistered) {
+      changes.push(input.vatRegistered ? "Sales are now recorded as VAT-registered." : "Sales are no longer VAT-registered.");
+    }
+    if (input.allowNegativeStock !== undefined && input.allowNegativeStock !== before.allowNegativeStock) {
+      changes.push(
+        input.allowNegativeStock ? "Stock may now go below zero." : "Stock can no longer go below zero without an admin.",
+      );
+    }
+    await NotificationService.onStoreSetupChanged(changes, userId);
     return this.toSetup(saved);
   }
 

@@ -7,6 +7,19 @@ import settingsRoute from "./settings.route";
 import uploadRoute from "./upload.route";
 import saleRoute from "./sale.route";
 import analyticsRoute from "./analytics.route";
+import locationRoute from "./location.route";
+import supplierRoute from "./supplier.route";
+import customerRoute from "./customer.route";
+import notificationRoute from "./notification.route";
+import transferRoute from "./transfer.route";
+import reportRoute from "./report.route";
+import {
+  goodsReceiptRoute,
+  purchaseOrderRoute,
+  purchaseReturnRoute,
+  supplierInvoiceRoute,
+  supplierPaymentRoute,
+} from "./purchasing.route";
 
 const router = express.Router();
 
@@ -26,5 +39,16 @@ router.use("/settings", settingsRoute);
 router.use("/uploads", uploadRoute);
 router.use("/sales", saleRoute);
 router.use("/analytics", analyticsRoute);
+router.use("/locations", locationRoute);
+router.use("/suppliers", supplierRoute);
+router.use("/customers", customerRoute);
+router.use("/notifications", notificationRoute);
+router.use("/transfers", transferRoute);
+router.use("/reports", reportRoute);
+router.use("/purchase-orders", purchaseOrderRoute);
+router.use("/goods-receipts", goodsReceiptRoute);
+router.use("/supplier-invoices", supplierInvoiceRoute);
+router.use("/supplier-payments", supplierPaymentRoute);
+router.use("/purchase-returns", purchaseReturnRoute);
 
 export default router;
