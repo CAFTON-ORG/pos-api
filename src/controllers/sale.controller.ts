@@ -10,6 +10,8 @@ import { locationIdSchema, locationViewerOf } from "./location.controller";
 
 const METHODS = ["CASH", "GCASH", "CARD", "OTHER"];
 const STATUSES = ["COMPLETED", "PARTIALLY_REFUNDED", "REFUNDED", "VOIDED"];
+const REFUND_REASONS = ["DEFECTIVE", "WRONG_ITEM", "CHANGED_MIND", "EXPIRED", "OTHER"];
+const DISPOSITIONS = ["RESTOCK", "DAMAGED", "NOT_RETURNED"];
 // Centavos; ₱10,000,000 is far beyond any one sale and keeps sums well inside Int.
 const MAX_CENTAVOS = 1_000_000_000;
 const money = Joi.number().integer().min(0).max(MAX_CENTAVOS);
@@ -29,6 +31,8 @@ const checkoutSchema = Joi.object({
         quantity: quantity.required(),
         lineDiscount: money.default(0),
         special: Joi.boolean().default(false),
+        // The ids of the modifiers chosen for this line; checked against the product in the service.
+        modifiers: Joi.array().items(Joi.string().max(40)).max(20).default([]),
       }),
     )
     .min(1)
@@ -161,6 +165,39 @@ export default class SaleCtrl {
     }
   }
 
+  /** Admin only: returns (refunds) across sales, for the Sales Returns page. */
+  static async listReturns(req: Request, res: Response) {
+    const q = req.query;
+    const { value, error } = Joi.object({
+      from: Joi.date().iso(),
+      to: Joi.date().iso(),
+      cashierId: Joi.string().max(40),
+      processedById: Joi.string().max(40),
+      reasonCode: Joi.string().valid(...REFUND_REASONS),
+      disposition: Joi.string().valid(...DISPOSITIONS),
+      locationId: Joi.string().max(40),
+      customerId: Joi.string().max(40),
+      receiptNo: Joi.number().integer().min(1).max(2_147_483_647),
+    }).validate({
+      from: q.from,
+      to: q.to,
+      cashierId: q.cashierId,
+      processedById: q.processedById,
+      reasonCode: q.reasonCode,
+      disposition: q.disposition,
+      locationId: q.locationId,
+      customerId: q.customerId,
+      receiptNo: q.receiptNo,
+    });
+    if (error) return res.status(400).json({ message: error.message });
+
+    try {
+      return res.json({ message: await SaleService.listReturns({ ...PaginationUtil.parse(req.query), ...value }) });
+    } catch (error) {
+      return ApiError.send(res, error);
+    }
+  }
+
   static async getByReceiptNo(req: Request, res: Response) {
     // "000123" as printed, or 123.
     const { value, error } = Joi.number().integer().min(1).max(2_147_483_647).validate(req.params.receiptNo);
@@ -195,11 +232,24 @@ export default class SaleCtrl {
   static async refund(req: Request, res: Response) {
     const schema = Joi.object({
       items: Joi.array()
-        .items(Joi.object({ saleItemId: Joi.string().required(), quantity: quantity.required() }))
+        .items(
+          Joi.object({
+            saleItemId: Joi.string().required(),
+            quantity: quantity.required(),
+            // Back on the shelf unless said otherwise (what refunds always did).
+            disposition: Joi.string()
+              .valid(...DISPOSITIONS)
+              .default("RESTOCK"),
+          }),
+        )
         .min(1)
         .max(200)
         .required(),
-      reason: reason.required(),
+      reasonCode: Joi.string()
+        .valid(...REFUND_REASONS)
+        .default("OTHER"),
+      // A note; required (by the service) when the reason is OTHER.
+      reason: Joi.string().trim().max(200).allow("", null),
       method: Joi.string()
         .valid(...METHODS)
         .default("CASH"),
@@ -209,7 +259,11 @@ export default class SaleCtrl {
     if (error) return res.status(400).json({ message: error.message });
 
     try {
-      return res.status(201).json({ message: await SaleService.refund(viewerOf(req), req.params.id, value) });
+      return res
+        .status(201)
+        .json({
+          message: await SaleService.refund(viewerOf(req), req.params.id, { ...value, reason: value.reason || null }),
+        });
     } catch (error) {
       return ApiError.send(res, error);
     }

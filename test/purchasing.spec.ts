@@ -575,6 +575,74 @@ describe("Purchasing", () => {
       });
     });
 
+    describe("store preferences", () => {
+      const prefs = (body: object) => api("patch", "/settings/preferences", body);
+      afterEach(async () => {
+        ok(await prefs({ defaultPaymentTermsDays: null, defaultReceivingLocationId: null, allowOverReceive: false }));
+      });
+
+      it("due dates a supplier without terms by the store's default, and keeps a supplier's own", async () => {
+        ok(await prefs({ defaultPaymentTermsDays: 15 }));
+        const none = await supplier("No Terms", null);
+        const own = await supplier("Own Terms", 30);
+        const bill = (supplierId: string) =>
+          api("post", "/supplier-invoices", { supplierId, invoiceNo: "A1", invoiceDate: "2026-11-01", subtotal: 1000 });
+        expect(ok(await bill(none), 201).dueDate).to.match(/^2026-11-16/);
+        expect(ok(await bill(own), 201).dueDate).to.match(/^2026-12-01/);
+      });
+
+      it("sends orders and deliveries to the receiving location unless another is picked", async () => {
+        const warehouse = ok(await api("post", "/locations", { name: "Back Warehouse", type: "WAREHOUSE" }), 201);
+        ok(await prefs({ defaultReceivingLocationId: warehouse.id }));
+        const acme = await supplier();
+        const rice = await item("Rice", "0");
+        const order = ok(
+          await api("post", "/purchase-orders", { supplierId: acme, lines: [{ variantId: rice, quantity: "1" }] }),
+          201,
+        );
+        expect(order.location.id).to.equal(warehouse.id);
+        const delivery = ok(
+          await api("post", "/goods-receipts", {
+            supplierId: acme,
+            lines: [{ variantId: rice, quantityReceived: "1" }],
+          }),
+          201,
+        );
+        expect(delivery.location.id).to.equal(warehouse.id);
+        const picked = ok(
+          await api("post", "/goods-receipts", {
+            supplierId: acme,
+            locationId: await main(),
+            lines: [{ variantId: rice, quantityReceived: "1" }],
+          }),
+          201,
+        );
+        expect(picked.location.id).to.equal(await main());
+
+        // Someone who doesn't work there gets their own location, as before.
+        const theirs = ok(
+          await api(
+            "post",
+            "/goods-receipts",
+            { supplierId: acme, lines: [{ variantId: rice, quantityReceived: "1" }] },
+            buyer(),
+          ),
+          201,
+        );
+        expect(theirs.location.id).to.equal(await main());
+      });
+
+      it("lets anyone confirm more than ordered when the store allows over-receiving", async () => {
+        ok(await prefs({ allowOverReceive: true }));
+        const acme = await supplier();
+        const rice = await item("Rice", "0");
+        const oil = await item("Oil", "0");
+        const order = await sentOrder(acme, rice, oil);
+        ok(await receive({ purchaseOrderId: order.id, lines: [{ variantId: rice, quantityReceived: "12" }] }, buyer()));
+        expect(await onHand(rice)).to.equal("12");
+      });
+    });
+
     describe("purchase reports", () => {
       it("adds up the cycle, by supplier and product, and ages what's owed", async () => {
         const acme = await supplier("Acme");

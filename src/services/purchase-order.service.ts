@@ -63,7 +63,7 @@ export default class PurchaseOrderService {
 
   static async create(viewer: LocationViewer, input: OrderInput) {
     const supplier = await this.activeSupplier(input.supplierId);
-    const location = await LocationService.resolve(viewer, input.locationId, "stock");
+    const location = await LocationService.resolveReceiving(viewer, input.locationId);
     const lines = await this.parseLines(viewer, input.lines);
     const created = await PurchaseOrderRepo.create({
       supplierId: supplier.id,

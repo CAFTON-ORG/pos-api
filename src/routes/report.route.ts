@@ -24,4 +24,24 @@ router.get("/purchasing/balances", purchasing, ReportCtrl.purchasingBalances);
 router.get("/purchasing/returns", purchasing, ReportCtrl.purchasingReturns);
 router.get("/purchasing/trend", purchasing, ReportCtrl.purchasingTrend);
 
+// Sales need nothing more than REPORTS_VIEW (employees without it keep their own dashboard); gross profit needs COST_VIEW.
+router.get("/sales/summary", ReportCtrl.salesSummary);
+router.get("/sales/by-period", ReportCtrl.salesByPeriod);
+router.get("/sales/by-product", ReportCtrl.salesByProduct);
+router.get("/sales/by-category", ReportCtrl.salesByCategory);
+router.get("/sales/by-cashier", ReportCtrl.salesByCashier);
+router.get("/sales/by-payment-method", ReportCtrl.salesByPaymentMethod);
+router.get("/sales/discounts-refunds", ReportCtrl.salesDiscountsRefunds);
+router.get("/sales/gross-profit", requirePermission("COST_VIEW"), ReportCtrl.salesGrossProfit);
+
+// The owner's consolidated figures: all about money, so COST_VIEW. What's owed and paid to suppliers
+// also needs SUPPLIER_PAYMENTS (purchasing analysis leaves it out without; cash flow refuses).
+const business = requirePermission("COST_VIEW");
+router.get("/business/sales-performance", business, ReportCtrl.businessSalesPerformance);
+router.get("/business/purchasing-analysis", business, ReportCtrl.businessPurchasingAnalysis);
+router.get("/business/inventory-valuation", business, ReportCtrl.businessInventoryValuation);
+router.get("/business/profit-and-loss", business, ReportCtrl.businessProfitAndLoss);
+router.get("/business/revenue-vs-expenses", business, ReportCtrl.businessRevenueVsExpenses);
+router.get("/business/cash-flow", business, ReportCtrl.businessCashFlow);
+
 export default router;

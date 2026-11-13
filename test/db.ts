@@ -6,7 +6,7 @@ import { seedCatalog } from "../prisma/seeders/catalog.seeder";
 export const hasTestDatabase = () => !!process.env.TEST_DATABASE_URL;
 
 const PURCHASING_TABLES = `"SupplierPaymentAllocation", "SupplierPayment", "SupplierInvoiceItem", "SupplierInvoice", "PurchaseReturnItem", "PurchaseReturn", "GoodsReceiptItem", "GoodsReceipt", "PurchaseOrderItem", "PurchaseOrder"`;
-const CATALOG_TABLES = `"NotificationRead", "Notification", ${PURCHASING_TABLES}, "StockTransferItem", "StockTransfer", "RefundItem", "Refund", "Payment", "SaleItem", "Sale", "Customer", "Supplier", "StockMovement", "StockLevel", "ProductVariant", "Product", "Category", "File"`;
+const CATALOG_TABLES = `"NotificationRead", "Notification", ${PURCHASING_TABLES}, "StockTransferItem", "StockTransfer", "RefundItem", "Refund", "Payment", "SaleItemModifier", "SaleItem", "Sale", "ProductModifierGroup", "Modifier", "ModifierGroup", "Customer", "Supplier", "StockMovement", "StockLevel", "ProductVariant", "Product", "Category", "File"`;
 
 /** Empties everything, then seeds units (with stable ids), the location and these users. */
 export async function resetDatabase(users: { id: string; role: "ADMIN" | "EMPLOYEE" }[]) {

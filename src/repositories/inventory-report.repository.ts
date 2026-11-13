@@ -67,6 +67,38 @@ export default class InventoryReportRepo {
     return rows.map((r) => ({ ...r, value: num(r.value) }));
   }
 
+  /**
+   * What each item was worth at the window's start and end: what was on hand
+   * then (on hand now, less every movement since) at today's cost, counted the
+   * way valuation() counts it. With `to` now or later, the end is valuation().
+   */
+  static async valuationBetween(scope: ReportScope, w: ReportWindow) {
+    const at = (since: Prisma.Sql) => Prisma.sql`(${ON_HAND} - COALESCE(${since}, 0))`;
+    const worth = (qty: Prisma.Sql) =>
+      Prisma.sql`CASE WHEN "v"."cost" IS NULL OR ${qty} <= 0 THEN 0 ELSE ROUND(${qty} * "v"."cost") END`;
+    const rows = await prisma.$queryRaw<
+      {
+        variantId: string;
+        categoryId: string | null;
+        category: string | null;
+        start: Prisma.Decimal;
+        end: Prisma.Decimal;
+      }[]
+    >`
+      SELECT "v"."id" AS "variantId", "c"."id" AS "categoryId", "c"."name" AS "category",
+             ${worth(at(Prisma.sql`"mv"."sinceFrom"`))} AS "start", ${worth(at(Prisma.sql`"mv"."sinceTo"`))} AS "end"
+      ${trackedFrom(scope)}
+      LEFT JOIN (
+        SELECT "m"."variantId", SUM("m"."quantity") AS "sinceFrom",
+               SUM(CASE WHEN "m"."createdAt" >= ${w.to} THEN "m"."quantity" END) AS "sinceTo"
+        FROM "StockMovement" "m"
+        WHERE "m"."createdAt" >= ${w.from} ${inLocations(Prisma.sql`"m"."locationId"`, scope.locationIds)}
+        GROUP BY "m"."variantId"
+      ) "mv" ON "mv"."variantId" = "v"."id"
+      ${trackedWhere(scope)}`;
+    return rows.map((r) => ({ ...r, start: num(r.start), end: num(r.end) }));
+  }
+
   /** Items at or below their low-stock line, or out, with how fast they sold over the window. */
   static async stockStatus(scope: ReportScope, w: ReportWindow) {
     return prisma.$queryRaw<(ItemRow & { onHand: Prisma.Decimal; threshold: Prisma.Decimal | null; unitsSold: Prisma.Decimal | null })[]>`

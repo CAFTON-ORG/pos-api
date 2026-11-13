@@ -12,6 +12,7 @@ import PurchaseOrderService from "./purchase-order.service";
 import CostService from "./cost.service";
 import QuantityUtil from "../utils/quantity.util";
 import ApiError from "../utils/api-error.util";
+import SettingsService from "./settings.service";
 import type { Page } from "../utils/pagination.util";
 import { grnLabel, itemLabel, lineValue, poLabel, purchasableLines, returnLabel } from "../utils/purchasing.util";
 import { Prisma } from "../generated/prisma/client";
@@ -71,7 +72,7 @@ export default class GoodsReceiptService {
     } else {
       if (!input.supplierId) throw new ApiError(400, "Choose who delivered it, or the purchase order it's for.");
       supplierId = (await this.activeSupplier(input.supplierId)).id;
-      locationId = (await LocationService.resolve(viewer, input.locationId, "stock")).id;
+      locationId = (await LocationService.resolveReceiving(viewer, input.locationId)).id;
     }
 
     const lines = await this.parseLines(viewer, input.lines, order);
@@ -123,11 +124,13 @@ export default class GoodsReceiptService {
 
   /**
    * Puts the accepted goods in stock, all lines or none. Against an order, more
-   * than ordered is refused unless an admin allows it (`allowOverReceive`).
+   * than ordered is refused unless the store allows over-receiving (Settings)
+   * or an admin allows it this once (`allowOverReceive`).
    */
   static async confirm(viewer: LocationViewer, id: string, { allowOverReceive = false } = {}) {
     const visible = await this.findVisible(viewer, id);
     await LocationService.resolve(viewer, visible.locationId, "stock");
+    const storeAllows = (await SettingsService.preferences()).allowOverReceive;
 
     await prisma.$transaction(
       async (tx) => {
@@ -146,7 +149,7 @@ export default class GoodsReceiptService {
             const line = item.purchaseOrderItemId ? orderLines.get(item.purchaseOrderItemId) : undefined;
             if (!line) throw new ApiError(409, `${itemLabel(item.variant)} is no longer on ${poLabel(order.number)}.`);
             const after = line.quantityReceived.plus(item.quantityAccepted);
-            if (after.gt(line.quantityOrdered) && !(allowOverReceive && viewer.isAdmin)) {
+            if (after.gt(line.quantityOrdered) && !storeAllows && !(allowOverReceive && viewer.isAdmin)) {
               const left = QuantityUtil.format(
                 Prisma.Decimal.max(line.quantityOrdered.minus(line.quantityReceived), ZERO),
                 line.unitPrecision,

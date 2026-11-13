@@ -46,6 +46,71 @@ export type PaymentInput = { method: "CASH" | "GCASH" | "CARD" | "OTHER"; amount
 
 const pesos = (centavoAmount: number) => `₱${(centavoAmount / 100).toFixed(2)}`;
 
+/** A product's modifier group as checkout sees it: its limits and the choices still offered. */
+export type ModifierGroupToChoose<M extends { id: string; priceDelta: number }> = {
+  id: string;
+  name: string;
+  minSelect: number;
+  maxSelect: number;
+  active: boolean;
+  modifiers: M[];
+};
+
+/**
+ * Checks the modifiers picked for one line against what its product offers:
+ * every one must be an active choice of an active group, listed once, and
+ * each group must get between its minimum and maximum. Returns the chosen
+ * modifiers with their group, in the product's order (group, then modifier).
+ */
+export function chooseModifiers<M extends { id: string; priceDelta: number }>(
+  label: string,
+  groups: ModifierGroupToChoose<M>[],
+  chosenIds: string[],
+): { group: ModifierGroupToChoose<M>; modifier: M }[] {
+  if (new Set(chosenIds).size !== chosenIds.length) throw new ApiError(400, `${label}: choose each option once.`);
+
+  const chosen: { group: ModifierGroupToChoose<M>; modifier: M }[] = [];
+  const offered = groups.filter((g) => g.active);
+  for (const id of chosenIds) {
+    const group = offered.find((g) => g.modifiers.some((m) => m.id === id));
+    if (!group) throw new ApiError(400, `${label}: one of the options isn't offered anymore. Choose again.`);
+    chosen.push({ group, modifier: group.modifiers.find((m) => m.id === id)! });
+  }
+
+  for (const group of offered) {
+    const count = chosen.filter((c) => c.group.id === group.id).length;
+    // A group with nothing left to choose can't hold up the sale.
+    const min = Math.min(group.minSelect, group.modifiers.length);
+    if (count < min) {
+      throw new ApiError(
+        400,
+        `${label}: choose ${min === group.maxSelect ? min : `at least ${min}`} for ${group.name}.`,
+      );
+    }
+    if (count > group.maxSelect)
+      throw new ApiError(400, `${label}: choose at most ${group.maxSelect} for ${group.name}.`);
+  }
+
+  const order = (c: { group: ModifierGroupToChoose<M>; modifier: M }) => [
+    offered.indexOf(c.group),
+    c.group.modifiers.indexOf(c.modifier),
+  ];
+  return chosen.sort((a, b) => {
+    const [ga, ma] = order(a);
+    const [gb, mb] = order(b);
+    return ga - gb || ma - mb;
+  });
+}
+
+/**
+ * One item's price with its modifiers: the variant's price plus each chosen
+ * modifier's price. Discounts, Senior/PWD, VAT and refunds then work on the
+ * full line, exactly as for an item without modifiers.
+ */
+export function unitPriceWithModifiers(basePrice: number, modifiers: { priceDelta: number }[]) {
+  return modifiers.reduce((sum, m) => sum + m.priceDelta, basePrice);
+}
+
 /**
  * Checks the payments cover the total. Only cash may go over — the rest comes
  * back as change; GCash, card and other payments are for exact amounts.

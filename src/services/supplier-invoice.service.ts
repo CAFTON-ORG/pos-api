@@ -8,6 +8,7 @@ import SupplierRepo from "../repositories/supplier.repository";
 import InventoryRepo from "../repositories/inventory.repository";
 import QuantityUtil from "../utils/quantity.util";
 import ApiError from "../utils/api-error.util";
+import SettingsService from "./settings.service";
 import type { Page } from "../utils/pagination.util";
 import { addDays, grnLabel, itemLabel, lineValue, paymentLabel, poLabel, returnLabel } from "../utils/purchasing.util";
 import type { InvoiceMatchStatus, SupplierInvoiceStatus } from "../generated/prisma/client";
@@ -65,6 +66,12 @@ export default class SupplierInvoiceService {
     return this.toInvoice(await this.find(id), startOfToday());
   }
 
+  /** Days to pay: the supplier's own terms, else the store's default (Settings), else due on the invoice date. */
+  private static async termsOf(supplier: { paymentTermsDays: number | null }) {
+    if (supplier.paymentTermsDays !== null) return supplier.paymentTermsDays;
+    return (await SettingsService.preferences()).defaultPaymentTermsDays ?? 0;
+  }
+
   static async create(userId: string, input: InvoiceInput) {
     const supplier = await SupplierRepo.findById(input.supplierId);
     if (!supplier) throw new ApiError(400, "That supplier no longer exists.");
@@ -74,11 +81,12 @@ export default class SupplierInvoiceService {
     }
     const lines = await this.parseLines(supplier.id, input.lines);
     const amounts = this.amounts(input, lines);
+    const terms = await this.termsOf(supplier);
     const created = await SupplierInvoiceRepo.create({
       supplierId: supplier.id,
       invoiceNo,
       invoiceDate: input.invoiceDate,
-      dueDate: input.dueDate ?? addDays(input.invoiceDate, supplier.paymentTermsDays ?? 0),
+      dueDate: input.dueDate ?? addDays(input.invoiceDate, terms),
       ...amounts,
       status: invoiceStatus(amounts.total, 0, 0),
       notes: input.notes,
@@ -115,6 +123,7 @@ export default class SupplierInvoiceService {
           )
         : undefined;
     const invoiceDate = input.invoiceDate ?? invoice.invoiceDate;
+    const terms = await this.termsOf(invoice.supplier);
     const saved = await SupplierInvoiceRepo.replace(
       id,
       {
@@ -123,9 +132,9 @@ export default class SupplierInvoiceService {
         // A new invoice date moves a due date that was never set by hand along with it.
         dueDate:
           input.dueDate !== undefined
-            ? input.dueDate ?? addDays(invoiceDate, invoice.supplier.paymentTermsDays ?? 0)
+            ? input.dueDate ?? addDays(invoiceDate, terms)
             : input.invoiceDate
-              ? addDays(invoiceDate, invoice.supplier.paymentTermsDays ?? 0)
+              ? addDays(invoiceDate, terms)
               : undefined,
         notes: input.notes,
         ...(amounts && { ...amounts, status: invoiceStatus(amounts.total, 0, 0) }),

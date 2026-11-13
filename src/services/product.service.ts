@@ -8,6 +8,8 @@ import QuantityUtil from "../utils/quantity.util";
 import StorageUtil from "../utils/storage.util";
 import ApiError from "../utils/api-error.util";
 import FileService from "./file.service";
+import ModifierService from "./modifier.service";
+import ModifierRepo from "../repositories/modifier.repository";
 import { Prisma, type CatalogStatus } from "../generated/prisma/client";
 
 const NOT_FOUND = "Product not found.";
@@ -40,6 +42,8 @@ export type ProductInput = {
   imageFileId: string | null;
   /** The full list. Existing variants left out are archived. */
   variants: VariantInput[];
+  /** The modifier groups it offers, in order. Left out (undefined): unchanged. */
+  modifierGroupIds?: string[];
 };
 
 type PreparedVariant = {
@@ -88,6 +92,7 @@ export default class ProductService {
         for (const [index, variant] of variants.entries()) {
           await this.addVariant(tx, viewer, product.id, location.id, variant, index);
         }
+        if (input.modifierGroupIds) await ModifierRepo.setProductGroups(tx, product.id, input.modifierGroupIds);
         return product.id;
       }),
     );
@@ -116,6 +121,7 @@ export default class ProductService {
       prisma.$transaction(async (tx) => {
         const location = await StockLocationRepo.findDefault(tx);
         await ProductRepo.update(tx, id, this.productFields(input));
+        if (input.modifierGroupIds) await ModifierRepo.setProductGroups(tx, id, input.modifierGroupIds);
         // Variants left out are archived and give up their SKU and barcode.
         await ProductRepo.clearVariantCodes(tx, id);
         await ProductRepo.archiveVariantsExcept(
@@ -171,6 +177,13 @@ export default class ProductService {
    * quantities fitting their unit. Also normalizes codes (SKU is uppercase).
    */
   private static async prepare(input: ProductInput, existing?: ProductDetail): Promise<PreparedVariant[]> {
+    if (input.modifierGroupIds) {
+      await ModifierService.assertAttachable(
+        input.modifierGroupIds,
+        existing?.modifierGroups.map((l) => l.groupId),
+      );
+    }
+
     if (input.imageFileId && input.imageFileId !== existing?.imageFileId) {
       await FileService.claim(input.imageFileId, "PRODUCT_IMAGE", PHOTO);
     }
@@ -335,6 +348,16 @@ export default class ProductService {
             }
           : null,
       })),
+      // Offered at the register, in order; archived groups aren't.
+      modifierGroups: product.modifierGroups
+        .filter((link) => link.group.status === "ACTIVE")
+        .map(({ group }) => ({
+          id: group.id,
+          name: group.name,
+          minSelect: group.minSelect,
+          maxSelect: group.maxSelect,
+          modifiers: group.modifiers.map((m) => ({ id: m.id, name: m.name, priceDelta: m.priceDelta })),
+        })),
       createdAt: product.createdAt,
       updatedAt: product.updatedAt,
     };

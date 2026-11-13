@@ -1,5 +1,6 @@
 import StockLocationRepo, { type LocationInput } from "../repositories/stock-location.repository";
 import ApiError from "../utils/api-error.util";
+import SettingsService from "./settings.service";
 import type { Page } from "../utils/pagination.util";
 import type { CatalogStatus, StockLocation } from "../generated/prisma/client";
 
@@ -58,6 +59,23 @@ export default class LocationService {
       throw new ApiError(400, `${location.name} is a warehouse. Sales are rung up at a store.`);
     }
     return location;
+  }
+
+  /**
+   * Where a purchase order or delivery goes when none is picked: the store's
+   * receiving location (Settings), when it's active and this person works
+   * there; otherwise as resolve() picks.
+   */
+  static async resolveReceiving(viewer: LocationViewer, locationId: string | undefined) {
+    if (!locationId) {
+      const { defaultReceivingLocationId: id } = await SettingsService.preferences();
+      if (id) {
+        const accessible = await this.accessibleIds(viewer);
+        const location = await StockLocationRepo.findById(id);
+        if (location?.status === "ACTIVE" && (accessible === "all" || accessible.includes(id))) return location;
+      }
+    }
+    return this.resolve(viewer, locationId, "stock");
   }
 
   /** Admins see every location (filtered by status); employees the active ones they work at. */

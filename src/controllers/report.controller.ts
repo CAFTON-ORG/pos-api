@@ -2,8 +2,13 @@ import { Request, Response } from "express";
 import Joi from "joi";
 import InventoryReportService from "../services/inventory-report.service";
 import PurchaseReportService from "../services/purchase-report.service";
+import SalesReportService from "../services/sales-report.service";
+import BusinessReportService from "../services/business-report.service";
+import type { PeriodUnit } from "../repositories/analytics.repository";
+import { STORE_TIMEZONE } from "../config";
 import type { PurchaseScope } from "../repositories/purchase-report.repository";
 import LocationService from "../services/location.service";
+import SettingsService from "../services/settings.service";
 import type { ReportScope, ReportWindow } from "../repositories/inventory-report.repository";
 import PermissionUtil from "../utils/permission.util";
 import ApiError from "../utils/api-error.util";
@@ -16,6 +21,8 @@ const paramsSchema = Joi.object({
   locationId: locationIdSchema,
   categoryId: Joi.string().max(40),
   supplierId: Joi.string().max(40),
+  cashierId: Joi.string().max(40),
+  groupBy: Joi.string().valid("day", "week", "month").default("day"),
   from: Joi.date().iso(),
   to: Joi.date().iso(),
   order: Joi.string().valid("fast", "slow").default("fast"),
@@ -25,7 +32,8 @@ const paramsSchema = Joi.object({
 /**
  * What a report covers, from the query string: one location (checked) or every
  * one this person works at; optionally a category; and a window (`to`
- * exclusive), the last 30 days unless given, at most a year.
+ * exclusive), at most a year. Without `from`: the last 30 days, or for slow
+ * movers the store's slow-mover window (Settings).
  */
 async function paramsOf(req: Request) {
   const q = req.query;
@@ -33,6 +41,8 @@ async function paramsOf(req: Request) {
     locationId: q.locationId,
     categoryId: q.categoryId,
     supplierId: q.supplierId,
+    cashierId: q.cashierId,
+    groupBy: q.groupBy,
     from: q.from,
     to: q.to,
     order: q.order,
@@ -49,13 +59,24 @@ async function paramsOf(req: Request) {
   }
 
   const to: Date = value.to ?? new Date();
-  const from: Date = value.from ?? new Date(to.getTime() - DEFAULT_DAYS * 86_400_000);
+  const days =
+    !value.from && value.order === "slow" ? (await SettingsService.preferences()).slowMoverDays : DEFAULT_DAYS;
+  const from: Date = value.from ?? new Date(to.getTime() - days * 86_400_000);
   if (from >= to) throw new ApiError(400, '"from" must be before "to".');
   if (to.getTime() - from.getTime() > MAX_DAYS * 86_400_000) throw new ApiError(400, "Pick a range of a year or less.");
 
   const scope: ReportScope = { locationIds, categoryId: value.categoryId };
   const purchaseScope: PurchaseScope = { ...scope, supplierId: value.supplierId };
   const window: ReportWindow = { from, to };
+  // The sales a report covers: rung up at these locations in the window (store time for grouping).
+  const sales = {
+    timezone: STORE_TIMEZONE,
+    from,
+    to,
+    locationIds,
+    categoryId: value.categoryId as string | undefined,
+    cashierId: value.cashierId as string | undefined,
+  };
   const { role, permissions } = req.user!;
   const canViewCost = PermissionUtil.has(role, permissions, "COST_VIEW");
   const canPay = PermissionUtil.has(role, permissions, "SUPPLIER_PAYMENTS");
@@ -63,6 +84,8 @@ async function paramsOf(req: Request) {
     scope,
     purchaseScope,
     window,
+    sales,
+    groupBy: value.groupBy as PeriodUnit,
     order: value.order as "fast" | "slow",
     limit: value.limit as number,
     viewer: { canViewCost, canPay },
@@ -93,4 +116,20 @@ export default class ReportCtrl {
   static purchasingBalances = report((p) => PurchaseReportService.balances(p.viewer, p.purchaseScope));
   static purchasingReturns = report((p) => PurchaseReportService.returns(p.viewer, p.purchaseScope, p.window));
   static purchasingTrend = report((p) => PurchaseReportService.trend(p.viewer, p.purchaseScope, p.window));
+
+  static salesSummary = report((p) => SalesReportService.summary(p.sales));
+  static salesByPeriod = report((p) => SalesReportService.byPeriod(p.sales, p.groupBy));
+  static salesByProduct = report((p) => SalesReportService.byProduct(p.sales));
+  static salesByCategory = report((p) => SalesReportService.byCategory(p.sales));
+  static salesByCashier = report((p) => SalesReportService.byCashier(p.sales));
+  static salesByPaymentMethod = report((p) => SalesReportService.byPaymentMethod(p.sales));
+  static salesDiscountsRefunds = report((p) => SalesReportService.discountsRefunds(p.sales));
+  static salesGrossProfit = report((p) => SalesReportService.grossProfit(p.viewer, p.sales));
+
+  static businessSalesPerformance = report((p) => BusinessReportService.salesPerformance(p));
+  static businessPurchasingAnalysis = report((p) => BusinessReportService.purchasingAnalysis(p));
+  static businessInventoryValuation = report((p) => BusinessReportService.inventoryValuation(p));
+  static businessProfitAndLoss = report((p) => BusinessReportService.profitAndLoss(p));
+  static businessRevenueVsExpenses = report((p) => BusinessReportService.revenueVsExpenses(p));
+  static businessCashFlow = report((p) => BusinessReportService.cashFlow(p));
 }

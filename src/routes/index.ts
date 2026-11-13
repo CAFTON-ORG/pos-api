@@ -1,7 +1,7 @@
 import express from "express";
 import authRoute from "./auth.route";
 import adminRoute from "./admin.route";
-import { categoryRoute, productRoute, unitRoute } from "./catalog.route";
+import { categoryRoute, modifierGroupRoute, productRoute, unitRoute } from "./catalog.route";
 import inventoryRoute from "./inventory.route";
 import settingsRoute from "./settings.route";
 import uploadRoute from "./upload.route";
@@ -34,6 +34,7 @@ router.use("/admin", adminRoute);
 router.use("/units", unitRoute);
 router.use("/categories", categoryRoute);
 router.use("/products", productRoute);
+router.use("/modifier-groups", modifierGroupRoute);
 router.use("/inventory", inventoryRoute);
 router.use("/settings", settingsRoute);
 router.use("/uploads", uploadRoute);

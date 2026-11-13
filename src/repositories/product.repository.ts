@@ -21,6 +21,17 @@ export const productDetail = {
       stockLevels: { where: { location: { isDefault: true } }, select: { quantity: true } },
     },
   },
+  // What the register asks for when the product is added: the groups in order, with the choices still offered.
+  modifierGroups: {
+    orderBy: { sortOrder: "asc" },
+    include: {
+      group: {
+        include: {
+          modifiers: { where: { status: "ACTIVE" }, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+        },
+      },
+    },
+  },
 } satisfies Prisma.ProductInclude;
 
 export type ProductDetail = Prisma.ProductGetPayload<{ include: typeof productDetail }>;

@@ -35,6 +35,8 @@ const productSchema = Joi.object({
   // A File id from POST /api/uploads/product-image, or null for no photo.
   imageFileId: Joi.string().max(64).allow(null),
   variants: Joi.array().items(variantSchema).min(1).max(50).required(),
+  // Left out: the product keeps the groups it has.
+  modifierGroupIds: Joi.array().items(Joi.string().max(40)).max(20),
 });
 
 function viewerOf(req: Request): CatalogViewer {
@@ -60,6 +62,7 @@ function productInput(body: any) {
       initialStock: v.initialStock ?? null,
       lowStockThreshold: v.lowStockThreshold ?? null,
     })),
+    modifierGroupIds: body.modifierGroupIds,
   };
 }
 

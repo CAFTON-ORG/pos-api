@@ -51,6 +51,12 @@ function returnedLines(s: PurchaseScope, w: PurchaseWindow) {
     ${inCategory(Prisma.sql`"i"."variantId"`, s.categoryId)}`;
 }
 
+type PeriodUnit = "day" | "week" | "month";
+
+/** The local date a period starts on ("2026-11-02"), as the sales figures have it: the day, Monday of the week, or the 1st. */
+const periodOf = (column: Prisma.Sql, unit: PeriodUnit) =>
+  Prisma.sql`to_char(date_trunc(${unit}, (${column} AT TIME ZONE 'UTC') AT TIME ZONE ${STORE_TIMEZONE}), 'YYYY-MM-DD')`;
+
 const ACCEPTED_VALUE = Prisma.sql`ROUND("i"."quantityAccepted" * "i"."unitCost")`;
 const RETURNED_VALUE = Prisma.sql`ROUND("i"."quantity" * "i"."unitCost")`;
 
@@ -230,6 +236,27 @@ export default class PurchaseReportRepo {
       fromStock: num(r.fromStock),
       value: num(r.value),
     }));
+  }
+
+  /** Supplier invoices dated in the window, per local day, week (from Monday) or month. */
+  static async invoicedByPeriod(s: PurchaseScope, w: PurchaseWindow, unit: PeriodUnit) {
+    const rows = await prisma.$queryRaw<{ period: string; value: bigint; count: bigint }[]>`
+      SELECT ${periodOf(Prisma.sql`"invoiceDate"`, unit)} AS "period", SUM("total") AS "value", COUNT(*) AS "count"
+      FROM "SupplierInvoice"
+      WHERE "status" <> 'VOID' ${within(Prisma.sql`"invoiceDate"`, w)} ${forSupplier(Prisma.sql`"supplierId"`, s.supplierId)}
+      GROUP BY 1`;
+    return new Map(rows.map((r) => [r.period, { value: num(r.value), count: num(r.count) }]));
+  }
+
+  /** Payments to suppliers made in the window (not voided), per period and method. */
+  static async paymentsByPeriod(s: PurchaseScope, w: PurchaseWindow, unit: PeriodUnit) {
+    const rows = await prisma.$queryRaw<{ period: string; method: string; amount: bigint; count: bigint }[]>`
+      SELECT ${periodOf(Prisma.sql`"paidAt"`, unit)} AS "period", "method"::text AS "method",
+             SUM("amount") AS "amount", COUNT(*) AS "count"
+      FROM "SupplierPayment"
+      WHERE "voidedAt" IS NULL ${within(Prisma.sql`"paidAt"`, w)} ${forSupplier(Prisma.sql`"supplierId"`, s.supplierId)}
+      GROUP BY 1, 2`;
+    return rows.map((r) => ({ period: r.period, method: r.method, amount: num(r.amount), count: num(r.count) }));
   }
 
   /** Ordered and accepted value per calendar month (store time) in the window. */

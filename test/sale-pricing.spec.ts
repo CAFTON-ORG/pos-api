@@ -1,7 +1,14 @@
 import { expect } from "chai";
 import { describe, it } from "mocha";
 import { Prisma } from "../src/generated/prisma/client";
-import { priceSale, settlePayments, type LineToPrice, type PricedSale } from "../src/utils/sale-pricing.util";
+import {
+  chooseModifiers,
+  priceSale,
+  settlePayments,
+  unitPriceWithModifiers,
+  type LineToPrice,
+  type PricedSale,
+} from "../src/utils/sale-pricing.util";
 
 const line = (unitPrice: number, quantity = "1", extra: Partial<LineToPrice> = {}): LineToPrice => ({
   label: "Item",
@@ -88,6 +95,94 @@ describe("Sale pricing", () => {
     );
     expect(() => priceSale([line(1000, "1", { lineDiscount: 1001 })], null, false)).to.throw("more than the item");
     expect(() => priceSale([line(1000)], { type: "AMOUNT", value: 1001 }, false)).to.throw("more than the sale");
+  });
+
+  describe("modifiers", () => {
+    // "Iced Coffee 16 oz" ₱120.00 + extra shot ₱30.00 + oat milk ₱25.00 = ₱175.00 per cup.
+    const milk = {
+      id: "g-milk",
+      name: "Milk",
+      minSelect: 1,
+      maxSelect: 1,
+      active: true,
+      modifiers: [
+        { id: "m-whole", priceDelta: 0 },
+        { id: "m-oat", priceDelta: 2500 },
+      ],
+    };
+    const extras = {
+      id: "g-extras",
+      name: "Extras",
+      minSelect: 0,
+      maxSelect: 2,
+      active: true,
+      modifiers: [
+        { id: "m-shot", priceDelta: 3000 },
+        { id: "m-syrup", priceDelta: 1500 },
+        { id: "m-cream", priceDelta: 2000 },
+      ],
+    };
+    const cup = (ids: string[]) =>
+      unitPriceWithModifiers(
+        12000,
+        chooseModifiers("Iced Coffee 16 oz", [milk, extras], ids).map((c) => c.modifier),
+      );
+
+    it("adds the chosen modifiers to the item's price, in the product's order", () => {
+      expect(cup(["m-shot", "m-oat"])).to.equal(17500);
+      const chosen = chooseModifiers("Iced Coffee", [milk, extras], ["m-shot", "m-oat"]);
+      expect(chosen.map((c) => c.modifier.id)).to.deep.equal(["m-oat", "m-shot"]);
+      expect(cup(["m-whole"])).to.equal(12000);
+    });
+
+    it("enforces each group's minimum and maximum, and only what's offered", () => {
+      expect(() => cup([])).to.throw("choose 1 for Milk");
+      expect(() => cup(["m-whole", "m-oat"])).to.throw("choose at most 1 for Milk");
+      expect(() => cup(["m-oat", "m-shot", "m-syrup", "m-cream"])).to.throw("choose at most 2 for Extras");
+      expect(() => cup(["m-oat", "m-oat"])).to.throw("choose each option once");
+      expect(() => cup(["m-oat", "m-gone"])).to.throw("isn't offered anymore");
+      // An archived group is neither required nor choosable.
+      const archived = { ...milk, active: false };
+      expect(chooseModifiers("Tea", [archived], [])).to.deep.equal([]);
+      expect(() => chooseModifiers("Tea", [archived], ["m-oat"])).to.throw("isn't offered anymore");
+    });
+
+    it("prices modifier lines with a line discount and an order discount", () => {
+      // 2 cups at ₱175.00, ₱10.00 off the line, then 10% off the order.
+      const sale = priceSale(
+        [line(cup(["m-oat", "m-shot"]), "2", { lineDiscount: 1000 })],
+        { type: "PERCENT", value: 10 },
+        true,
+      );
+      expect(sale).to.include({
+        subtotal: 35000,
+        orderDiscount: 3400,
+        total: 30600,
+        vatableSales: 27321,
+        vatAmount: 3279,
+      });
+      expectBalanced(sale, true);
+    });
+
+    it("gives the Senior/PWD discount on the full line, modifiers included", () => {
+      // ₱175.00 → VAT-exclusive ₱156.25 → 20% off → ₱125.00
+      const vat = priceSale([line(cup(["m-oat", "m-shot"]), "1", { special: true })], null, true);
+      expect(vat.lines[0]).to.include({ vatRemoved: 1875, specialDiscount: 3125, lineTotal: 12500, vatExempt: true });
+      expectBalanced(vat, true);
+      // Non-VAT store: 20% of ₱175.00
+      const plain = priceSale([line(cup(["m-oat", "m-shot"]), "1", { special: true })], null, false);
+      expect(plain).to.include({ discountTotal: 3500, total: 14000 });
+    });
+
+    it("splits VAT on a modifier line like any other", () => {
+      const sale = priceSale(
+        [line(cup(["m-whole", "m-syrup"]), "3"), line(5600)],
+        { type: "AMOUNT", value: 500 },
+        true,
+      );
+      expect(sale.total).to.equal(3 * 13500 + 5600 - 500);
+      expectBalanced(sale, true);
+    });
   });
 
   describe("payments", () => {

@@ -36,6 +36,10 @@ What a customer recognizes and asks for ("Iced Coffee"), with a name, optional c
 One sellable item of a Product ("16 oz"). Carries the unit, SKU, barcode, price and cost, and whether its stock is tracked. A Product with a single size still has one Variant. SKU is always stored uppercase.
 _Avoid_: Item or SKU for the record itself; the SKU is just one of its codes.
 
+**Modifier group / Modifier**:
+Choices the register offers on a Product ("Milk: Whole, Oat"; "Extras: Extra shot"). A group says how many of its Modifiers a line must pick (min) and may pick (max); a product offers its groups in order. Each Modifier adds to the item's price (never lowers it), may add to its cost, and may use an add-on's stock (a Variant and how much of it per item). Admin-managed like the catalog; archived, never deleted. At checkout the server checks the choices against the product and prices them from the catalog; the sale line copies them, its unit price and cost include them, and every discount, VAT and refund then works on the full line.
+_Avoid_: Add-on or Option for the record itself (an add-on is just a modifier that uses stock).
+
 **Unit**:
 How a Variant is counted (pc, kg, L). Its precision is how many decimal places a quantity may have: 0 for pc, 3 for kg.
 
@@ -112,8 +116,18 @@ A store setting. Prices always include 12% VAT; when the store is registered, ea
 **Notification**:
 Something worth knowing, written when it happens (`NotificationService.on…`), never worked out later: stock that just went low or ran out (on the crossing only; written in the stock change's transaction), a refund or void, an invited employee joining, a store setup change. Admins see all; employees only stock alerts, with `INVENTORY_VIEW`. Whoever caused one doesn't get it. Read state is per person.
 
-**Void / Refund**:
-Admin only, always with a reason. A void cancels a whole sale that has no refunds. A refund returns some quantity of some items, paying back each item's share of what was actually paid. Both put tracked stock back with RETURN movements.
+**Void / Refund (sales return)**:
+Admin only. A void cancels a whole sale that has no refunds, always with a reason; nothing left the store, so everything (add-ons a modifier used too) goes back on the shelf with RETURN movements. A refund — a sales return — returns some quantity of some items, paying back each item's share of what was actually paid, with a reason code (`DEFECTIVE`, `WRONG_ITEM`, `CHANGED_MIND`, `EXPIRED`, `OTHER` — which needs a note) and, per line, a disposition: `RESTOCK` (back on the shelf: RETURN), `DAMAGED` (came back unsellable: RETURN then WASTE with reason DAMAGED, so stock doesn't rise but the ledger shows it) or `NOT_RETURNED` (money back, goods kept: nothing moves). Only sellable returns ever increase stock.
+_Avoid_: Return alone for a Purchase return (goods sent back to a supplier).
+
+**Sales reports**:
+Sales by period, product, category, cashier and payment method, discounts and refunds, and gross profit, for any window (store time zone). Need `REPORTS_VIEW` (store-wide, within the Locations the person works at); gross profit also `COST_VIEW`. Built on the same queries as the dashboard, so they reconcile with the Sales page: voided sales never count, refunds come off the sale they belong to. Items sold without a cost are left out of gross profit and listed separately.
+
+**Business reports**:
+The owner's consolidated figures: sales performance (against the period just before), purchasing analysis, inventory valuation (start and end of a period, turnover = cost of goods sold ÷ average stock), profit and loss, revenue vs. expenses by month, and cash flow. Need `REPORTS_VIEW` and `COST_VIEW`; what's owed and paid to suppliers also `SUPPLIER_PAYMENTS`. They only add up what the module reports work out, so they reconcile with them. The app records no operating expenses (rent, payroll): profit stops at **gross profit**, and "expenses" are the cost of goods sold and what suppliers invoiced, shown side by side, never added together. Stock at a past moment is what's on hand now less every movement since, at today's cost.
+
+**Store preferences**:
+Defaults that new documents start from, set by Admins in Settings: payment terms for suppliers without their own, the receiving Location for purchase orders and deliveries, whether anyone may receive more than a PO ordered, the low-stock line new items start with, the slow-mover window, and whether a returned item starts on Restock or the cashier picks each time. Changing one never changes a document already made.
 
 ## Example dialogue
 
