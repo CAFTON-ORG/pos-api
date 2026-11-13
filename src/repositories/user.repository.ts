@@ -14,9 +14,14 @@ const publicFields = {
   lastLoginAt: true,
   createdAt: true,
   updatedAt: true,
+  // The locations an employee works at (none: the default location only).
+  locations: { select: { location: { select: { id: true, name: true } } }, orderBy: { createdAt: "asc" } },
 } satisfies Prisma.UserSelect;
 
-export type PublicUser = Prisma.UserGetPayload<{ select: typeof publicFields }>;
+type PublicUserRow = Prisma.UserGetPayload<{ select: typeof publicFields }>;
+export type PublicUser = Omit<PublicUserRow, "locations"> & { locations: { id: string; name: string }[] };
+
+const toPublic = (user: PublicUserRow): PublicUser => ({ ...user, locations: user.locations.map((l) => l.location) });
 
 export const EMPLOYEE_SORTS = ["created", "name", "lastLogin"] as const;
 export type EmployeeSort = (typeof EMPLOYEE_SORTS)[number];
@@ -51,7 +56,8 @@ export default class UserRepo {
   }
 
   static async findPublicById(id: string): Promise<PublicUser | null> {
-    return prisma.user.findUnique({ where: { id }, select: publicFields });
+    const user = await prisma.user.findUnique({ where: { id }, select: publicFields });
+    return user && toPublic(user);
   }
 
   static async listPaginated({
@@ -93,7 +99,7 @@ export default class UserRepo {
       prisma.user.count({ where }),
     ]);
 
-    return { items, total };
+    return { items: items.map(toPublic), total };
   }
 
   /** How many accounts are in each status, among those matching `search` and `role`. */

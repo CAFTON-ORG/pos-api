@@ -11,5 +11,7 @@ router.use(validSession);
 router.get("/", SettingsCtrl.get);
 router.patch("/store", requireRole("ADMIN"), SettingsCtrl.updateStore);
 router.patch("/setup", requireRole("ADMIN"), SettingsCtrl.updateSetup);
+// Purchasing & inventory defaults: their own save and stale-copy check, so a setup switch doesn't make the form stale.
+router.patch("/preferences", requireRole("ADMIN"), SettingsCtrl.updatePreferences);
 
 export default router;

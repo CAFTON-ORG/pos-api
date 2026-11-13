@@ -1,12 +1,25 @@
 import express from "express";
 import authRoute from "./auth.route";
 import adminRoute from "./admin.route";
-import { categoryRoute, productRoute, unitRoute } from "./catalog.route";
+import { categoryRoute, modifierGroupRoute, productRoute, unitRoute } from "./catalog.route";
 import inventoryRoute from "./inventory.route";
 import settingsRoute from "./settings.route";
 import uploadRoute from "./upload.route";
 import saleRoute from "./sale.route";
 import analyticsRoute from "./analytics.route";
+import locationRoute from "./location.route";
+import supplierRoute from "./supplier.route";
+import customerRoute from "./customer.route";
+import notificationRoute from "./notification.route";
+import transferRoute from "./transfer.route";
+import reportRoute from "./report.route";
+import {
+  goodsReceiptRoute,
+  purchaseOrderRoute,
+  purchaseReturnRoute,
+  supplierInvoiceRoute,
+  supplierPaymentRoute,
+} from "./purchasing.route";
 
 const router = express.Router();
 
@@ -21,10 +34,22 @@ router.use("/admin", adminRoute);
 router.use("/units", unitRoute);
 router.use("/categories", categoryRoute);
 router.use("/products", productRoute);
+router.use("/modifier-groups", modifierGroupRoute);
 router.use("/inventory", inventoryRoute);
 router.use("/settings", settingsRoute);
 router.use("/uploads", uploadRoute);
 router.use("/sales", saleRoute);
 router.use("/analytics", analyticsRoute);
+router.use("/locations", locationRoute);
+router.use("/suppliers", supplierRoute);
+router.use("/customers", customerRoute);
+router.use("/notifications", notificationRoute);
+router.use("/transfers", transferRoute);
+router.use("/reports", reportRoute);
+router.use("/purchase-orders", purchaseOrderRoute);
+router.use("/goods-receipts", goodsReceiptRoute);
+router.use("/supplier-invoices", supplierInvoiceRoute);
+router.use("/supplier-payments", supplierPaymentRoute);
+router.use("/purchase-returns", purchaseReturnRoute);
 
 export default router;

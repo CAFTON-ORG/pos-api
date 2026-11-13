@@ -1,10 +1,13 @@
 import StoreProfileRepo, {
+  type StorePreferenceFields,
   type StoreProfileFields,
   type StoreSetupFields,
 } from "../repositories/store-profile.repository";
+import StockLocationRepo from "../repositories/stock-location.repository";
 import StorageUtil from "../utils/storage.util";
 import ApiError from "../utils/api-error.util";
 import FileService from "./file.service";
+import NotificationService from "./notification.service";
 
 type StoredProfile = NonNullable<Awaited<ReturnType<typeof StoreProfileRepo.find>>>;
 type Db = Parameters<typeof StoreProfileRepo.findSetup>[0];
@@ -16,6 +19,9 @@ type Db = Parameters<typeof StoreProfileRepo.findSetup>[0];
  * (null: never): a save made from an older copy is refused.
  */
 export type StoreInput = Partial<StoreProfileFields> & { expectedUpdatedAt?: string | null };
+
+/** What PATCH /settings/preferences takes: any of the preferences, with the same stale-copy check as the details. */
+export type PreferencesInput = Partial<StorePreferenceFields> & { expectedUpdatedAt?: string | null };
 
 // What receipts show until an admin (or the seed) fills in the real details. No BIR details printed.
 const DEFAULT_DETAILS: StoreProfileFields = {
@@ -40,8 +46,19 @@ const DETAIL_FIELDS = Object.keys(DEFAULT_DETAILS) as (keyof StoreProfileFields)
 // How a new store sells until an admin says otherwise.
 const DEFAULT_SETUP: StoreSetupFields = { vatRegistered: false, allowNegativeStock: false };
 
+// What purchasing and inventory start from until an admin says otherwise.
+const DEFAULT_PREFERENCES: StorePreferenceFields = {
+  defaultPaymentTermsDays: null,
+  defaultReceivingLocationId: null,
+  allowOverReceive: false,
+  defaultLowStockThreshold: null,
+  slowMoverDays: 30,
+  defaultReturnDisposition: "RESTOCK",
+};
+
 const LOGO = { what: "logo", inUse: "That image is already used elsewhere. Upload the logo again." };
 export const STALE_DETAILS = "Someone else changed the store's details. Reload to see their changes.";
+export const STALE_PREFERENCES = "Someone else changed these preferences. Reload to see their changes.";
 
 /**
  * Store-wide settings, all in the database and changed by admins: the store's
@@ -53,6 +70,7 @@ export default class SettingsService {
     return {
       ...(profile ? this.toSetup(profile) : { ...DEFAULT_SETUP, setupUpdatedAt: null, setupUpdatedBy: null }),
       store: profile ? this.toStore(profile) : this.defaultStore(),
+      preferences: profile ? this.toPreferences(profile) : this.defaultPreferences(),
     };
   }
 
@@ -65,8 +83,48 @@ export default class SettingsService {
     return (await StoreProfileRepo.findSetup(db)) ?? DEFAULT_SETUP;
   }
 
+  /**
+   * The purchasing and inventory defaults, for the flows that start from them
+   * (invoice due dates, where deliveries go, over-receiving, slow movers).
+   */
+  static async preferences(db?: Db): Promise<StorePreferenceFields> {
+    return (await StoreProfileRepo.findPreferences(db)) ?? DEFAULT_PREFERENCES;
+  }
+
+  /**
+   * Saves the preferences sent. Nothing already made changes: they're where
+   * new documents start. A receiving location must be an active one.
+   */
+  static async updatePreferences(userId: string, input: PreferencesInput) {
+    const { expectedUpdatedAt, ...fields } = input;
+    if (expectedUpdatedAt !== undefined) {
+      const existing = await StoreProfileRepo.find();
+      const saved = existing?.preferencesUpdatedAt?.toISOString() ?? null;
+      if (saved !== expectedUpdatedAt) throw new ApiError(409, STALE_PREFERENCES);
+    }
+    if (fields.defaultReceivingLocationId) {
+      const location = await StockLocationRepo.findById(fields.defaultReceivingLocationId);
+      if (!location) throw new ApiError(404, "That location doesn't exist.");
+      if (location.status === "ARCHIVED") throw new ApiError(400, `${location.name} is archived. Restore it first.`);
+    }
+    return this.toPreferences(await StoreProfileRepo.savePreferences(fields, userId));
+  }
+
   static async updateSetup(userId: string, input: Partial<StoreSetupFields>) {
+    const before = await this.setup();
     const saved = await StoreProfileRepo.saveSetup(input, userId);
+
+    // How the store sells changed: tell the other admins, in words.
+    const changes: string[] = [];
+    if (input.vatRegistered !== undefined && input.vatRegistered !== before.vatRegistered) {
+      changes.push(input.vatRegistered ? "Sales are now recorded as VAT-registered." : "Sales are no longer VAT-registered.");
+    }
+    if (input.allowNegativeStock !== undefined && input.allowNegativeStock !== before.allowNegativeStock) {
+      changes.push(
+        input.allowNegativeStock ? "Stock may now go below zero." : "Stock can no longer go below zero without an admin.",
+      );
+    }
+    await NotificationService.onStoreSetupChanged(changes, userId);
     return this.toSetup(saved);
   }
 
@@ -92,6 +150,37 @@ export default class SettingsService {
     // Only once the save is committed: a replaced or removed logo is no longer needed.
     if (existing?.logoFile && existing.logoFile.id !== logoFileId) await FileService.remove(existing.logoFile, "settings");
     return this.toStore(saved);
+  }
+
+  private static defaultPreferences() {
+    return {
+      ...this.preferencesOut(DEFAULT_PREFERENCES),
+      defaultReceivingLocation: null,
+      updatedAt: null,
+      updatedBy: null,
+    };
+  }
+
+  /** The threshold as typed ("5", "2.5"), like other quantities. */
+  private static preferencesOut(p: StorePreferenceFields) {
+    return {
+      defaultPaymentTermsDays: p.defaultPaymentTermsDays,
+      defaultReceivingLocationId: p.defaultReceivingLocationId,
+      allowOverReceive: p.allowOverReceive,
+      defaultLowStockThreshold: p.defaultLowStockThreshold?.toString() ?? null,
+      slowMoverDays: p.slowMoverDays,
+      defaultReturnDisposition: p.defaultReturnDisposition,
+    };
+  }
+
+  private static toPreferences(profile: StoredProfile) {
+    return {
+      ...this.preferencesOut(profile),
+      // Shown by name; an archived one is no longer used (flows fall back to the default location).
+      defaultReceivingLocation: profile.defaultReceivingLocation,
+      updatedAt: profile.preferencesUpdatedAt,
+      updatedBy: profile.preferencesUpdatedBy,
+    };
   }
 
   private static defaultStore() {

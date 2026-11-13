@@ -35,12 +35,25 @@ enum UserStatus {
 /// permissions revokes their sessions.
 /// INVENTORY_VIEW: see stock levels and history. INVENTORY_RESTOCK: record
 /// goods received. INVENTORY_ADJUST: record adjustments, counts and waste.
+/// INVENTORY_TRANSFER: move stock between locations.
 /// COST_VIEW: see what the store pays (cost, unit cost, stock value).
+/// PURCHASING_VIEW: see suppliers, purchase orders and receipts.
+/// PURCHASING_MANAGE: change them (needs PURCHASING_VIEW).
+/// SUPPLIER_PAYMENTS: supplier invoices and payments, i.e. what the store owes
+/// (needs PURCHASING_VIEW and COST_VIEW).
+/// CUSTOMERS_MANAGE: edit and archive customers (anyone can look one up or
+/// quick-add one at the register). REPORTS_VIEW: module and business reports.
 enum Permission {
   INVENTORY_VIEW
   INVENTORY_RESTOCK
   INVENTORY_ADJUST
+  INVENTORY_TRANSFER
   COST_VIEW
+  PURCHASING_VIEW
+  PURCHASING_MANAGE
+  SUPPLIER_PAYMENTS
+  CUSTOMERS_MANAGE
+  REPORTS_VIEW
 }
 
 enum AuthProvider {
@@ -64,14 +77,34 @@ model User {
   auths    UserAuth[]
   sessions UserSession[]
 
-  stockMovementsCreated  StockMovement[] @relation("StockMovementCreatedBy")
-  stockMovementsApproved StockMovement[] @relation("StockMovementApprovedBy")
+  stockMovementsCreated  StockMovement[]    @relation("StockMovementCreatedBy")
+  stockMovementsApproved StockMovement[]    @relation("StockMovementApprovedBy")
   filesUploaded          File[]
-  salesRung              Sale[]          @relation("SaleCashier")
-  salesVoided            Sale[]          @relation("SaleVoidedBy")
+  salesRung              Sale[]             @relation("SaleCashier")
+  salesVoided            Sale[]             @relation("SaleVoidedBy")
   refundsMade            Refund[]
-  storeDetailsChanged    StoreProfile[]  @relation("StoreDetailsUpdatedBy")
-  storeSetupChanged      StoreProfile[]  @relation("StoreSetupUpdatedBy")
+  storeDetailsChanged    StoreProfile[]     @relation("StoreDetailsUpdatedBy")
+  storeSetupChanged      StoreProfile[]     @relation("StoreSetupUpdatedBy")
+  storePrefsChanged      StoreProfile[]     @relation("StorePreferencesUpdatedBy")
+  locations              UserLocation[]
+  customersCreated       Customer[]         @relation("CustomerCreatedBy")
+  notificationsCaused    Notification[]     @relation("NotificationActor")
+  notificationsRead      NotificationRead[]
+  transfersCreated       StockTransfer[]    @relation("TransferCreatedBy")
+  transfersDispatched    StockTransfer[]    @relation("TransferDispatchedBy")
+  transfersReceived      StockTransfer[]    @relation("TransferReceivedBy")
+  purchaseOrdersCreated  PurchaseOrder[]    @relation("PurchaseOrderCreatedBy")
+  purchaseOrdersOrdered  PurchaseOrder[]    @relation("PurchaseOrderOrderedBy")
+  purchaseOrdersClosed   PurchaseOrder[]    @relation("PurchaseOrderClosedBy")
+  receiptsReceived       GoodsReceipt[]     @relation("GoodsReceiptReceivedBy")
+  receiptsConfirmed      GoodsReceipt[]     @relation("GoodsReceiptConfirmedBy")
+  invoicesCreated        SupplierInvoice[]  @relation("SupplierInvoiceCreatedBy")
+  invoicesVoided         SupplierInvoice[]  @relation("SupplierInvoiceVoidedBy")
+  paymentsCreated        SupplierPayment[]  @relation("SupplierPaymentCreatedBy")
+  paymentsVoided         SupplierPayment[]  @relation("SupplierPaymentVoidedBy")
+  returnsCreated         PurchaseReturn[]   @relation("PurchaseReturnCreatedBy")
+  returnsSent            PurchaseReturn[]   @relation("PurchaseReturnSentBy")
+  returnsSettled         PurchaseReturn[]   @relation("PurchaseReturnSettledBy")
 }
 
 // ─── Files ──────────────────────────────────────────────────────────────────
@@ -161,11 +194,14 @@ enum CatalogStatus {
   ARCHIVED
 }
 
-/// INITIAL: opening stock when a variant is created. RESTOCK: goods received.
-/// ADJUSTMENT: a signed manual correction. COUNT: a physical count; the
-/// movement holds the difference from what was on hand. WASTE: spoiled,
-/// damaged or lost (always negative). SALE: sold at checkout (always negative).
-/// RETURN: back on the shelf from a voided or refunded sale (always positive).
+/// INITIAL: opening stock when a variant is created. RESTOCK: an unplanned
+/// delivery recorded straight onto stock. RECEIPT: the accepted quantity of a
+/// confirmed goods receipt. ADJUSTMENT: a signed manual correction. COUNT: a
+/// physical count; the movement holds the difference from what was on hand.
+/// WASTE: spoiled, damaged or lost (always negative; also an item returned
+/// damaged, right after its RETURN). SALE: sold at checkout (always negative).
+/// RETURN: back from a voided or refunded sale (always positive). TRANSFER_OUT / TRANSFER_IN: a stock transfer leaving and
+/// arriving. PURCHASE_RETURN: sent back to a supplier (always negative).
 enum StockMovementType {
   INITIAL
   RESTOCK
@@ -174,6 +210,35 @@ enum StockMovementType {
   WASTE
   SALE
   RETURN
+  TRANSFER_OUT
+  TRANSFER_IN
+  RECEIPT
+  PURCHASE_RETURN
+}
+
+/// Why stock was corrected by hand (ADJUSTMENT, WASTE, COUNT), next to the
+/// free-text [reason] note. DAMAGED: broken or spoiled. MISSING: can't be
+/// found (theft, loss). EXPIRED: past its date. CORRECTION: a mistake fixed.
+/// FOUND: turned up after being written off. OTHER: see the note.
+enum StockReasonCode {
+  DAMAGED
+  MISSING
+  EXPIRED
+  CORRECTION
+  FOUND
+  OTHER
+}
+
+/// DRAFT: being put together, nothing moved yet. DISPATCHED: left the source
+/// (TRANSFER_OUT written there). RECEIVED: arrived in full. PARTIALLY_RECEIVED:
+/// arrived short; each short line records why, and the missing quantity is
+/// never added to stock. CANCELLED: dropped while still a draft.
+enum StockTransferStatus {
+  DRAFT
+  DISPATCHED
+  RECEIVED
+  PARTIALLY_RECEIVED
+  CANCELLED
 }
 
 /// How a variant is counted and sold. [precision] is the number of decimal
@@ -215,9 +280,10 @@ model Product {
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
-  category  Category?        @relation(fields: [categoryId], references: [id])
-  imageFile File?            @relation(fields: [imageFileId], references: [id], onDelete: SetNull)
-  variants  ProductVariant[]
+  category       Category?              @relation(fields: [categoryId], references: [id])
+  imageFile      File?                  @relation(fields: [imageFileId], references: [id], onDelete: SetNull)
+  variants       ProductVariant[]
+  modifierGroups ProductModifierGroup[]
 
   @@index([categoryId])
   @@index([status, name])
@@ -245,27 +311,129 @@ model ProductVariant {
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 
-  product        Product         @relation(fields: [productId], references: [id])
-  unit           Unit            @relation(fields: [unitId], references: [id])
-  stockLevels    StockLevel[]
-  stockMovements StockMovement[]
-  saleItems      SaleItem[]
+  product            Product               @relation(fields: [productId], references: [id])
+  unit               Unit                  @relation(fields: [unitId], references: [id])
+  stockLevels        StockLevel[]
+  stockMovements     StockMovement[]
+  saleItems          SaleItem[]
+  transferItems      StockTransferItem[]
+  purchaseOrderItems PurchaseOrderItem[]
+  receiptItems       GoodsReceiptItem[]
+  invoiceItems       SupplierInvoiceItem[]
+  returnItems        PurchaseReturnItem[]
+  /// Modifiers that use this item's stock (an add-on or ingredient).
+  modifiers          Modifier[]
 
   @@index([productId])
 }
 
-/// Where stock is kept. The store has one ("Main store", seeded); the table
-/// exists so a stockroom or second branch doesn't need a schema change.
+/// A set of choices offered on products at the register ("Milk", "Extra
+/// shots"). A sale line picks at least [minSelect] and at most [maxSelect] of
+/// its active modifiers (minSelect 0: optional). Admin-managed like the rest
+/// of the catalog; archived, never deleted, because sales keep a copy.
+model ModifierGroup {
+  id        String        @id @default(cuid())
+  name      String
+  minSelect Int           @default(0)
+  maxSelect Int           @default(1)
+  status    CatalogStatus @default(ACTIVE)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  modifiers Modifier[]
+  products  ProductModifierGroup[]
+
+  @@index([status, name])
+}
+
+/// One choice ("Oat milk", "Extra shot"). [priceDelta] is added to the item's
+/// unit price (centavos, may be 0). [costDelta] is what it adds to the item's
+/// cost; when left out and [variantId] is set, the cost of what it uses.
+/// [variantId]: an add-on or ingredient whose stock it uses, [stockQuantity]
+/// of it (in that item's unit) per item sold.
+model Modifier {
+  id            String        @id @default(cuid())
+  groupId       String
+  name          String
+  priceDelta    Int           @default(0)
+  costDelta     Int?
+  variantId     String?
+  stockQuantity Decimal       @default(1) @db.Decimal(12, 3)
+  sortOrder     Int           @default(0)
+  status        CatalogStatus @default(ACTIVE)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  group     ModifierGroup      @relation(fields: [groupId], references: [id])
+  variant   ProductVariant?    @relation(fields: [variantId], references: [id])
+  saleItems SaleItemModifier[]
+
+  @@index([groupId])
+  @@index([variantId])
+}
+
+/// Which modifier groups a product offers, in the order the register asks.
+model ProductModifierGroup {
+  productId String
+  groupId   String
+  sortOrder Int    @default(0)
+
+  product Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  group   ModifierGroup @relation(fields: [groupId], references: [id])
+
+  @@id([productId, groupId])
+  @@index([groupId])
+}
+
+/// STORE: sells (has registers). WAREHOUSE: only keeps stock; checkout there is refused.
+enum LocationType {
+  STORE
+  WAREHOUSE
+}
+
+/// Where stock is kept: a store or a warehouse of the one business. Exactly one
+/// is the default ("Main store", seeded): where a sale or stock change goes when
+/// none is named, and the location employees use until an admin assigns them
+/// others. Archived locations are hidden but kept, because stock movements and
+/// sales point at them; one can only be archived with no stock on hand.
 model StockLocation {
-  id        String   @id @default(cuid())
-  name      String   @unique
-  isDefault Boolean  @default(false)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id        String        @id @default(cuid())
+  name      String        @unique
+  /// Short code for lists and documents ("MAIN", "WH1"). Stored uppercase.
+  code      String?       @unique
+  type      LocationType  @default(STORE)
+  address   String?
+  phone     String?
+  status    CatalogStatus @default(ACTIVE)
+  isDefault Boolean       @default(false)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
 
   stockLevels    StockLevel[]
   stockMovements StockMovement[]
   sales          Sale[]
+  users          UserLocation[]
+  transfersOut   StockTransfer[]  @relation("TransferFrom")
+  transfersIn    StockTransfer[]  @relation("TransferTo")
+  purchaseOrders PurchaseOrder[]
+  goodsReceipts  GoodsReceipt[]
+  returns        PurchaseReturn[]
+  /// The store receives deliveries here unless told otherwise (Settings).
+  receivingFor   StoreProfile[]
+}
+
+/// Which locations an employee works at. None means the default location only.
+/// Admins work everywhere and have no rows.
+model UserLocation {
+  userId     String
+  locationId String
+  createdAt  DateTime @default(now())
+
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  location StockLocation @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, locationId])
+  @@index([locationId])
 }
 
 /// What's on hand of one variant at one location. Only ever changed in the
@@ -286,32 +454,458 @@ model StockLevel {
 
 /// Append-only ledger of every stock change; never updated or deleted.
 /// [quantity] is signed (+20, -2.500) and [balance] is the on-hand quantity
-/// right after it. [unitCost] (centavos) is recorded on INITIAL and RESTOCK.
+/// right after it. [unitCost] (centavos) is recorded on INITIAL, RESTOCK,
+/// RECEIPT and PURCHASE_RETURN.
 /// [approvedById] is set when an admin overrides the no-negative-stock rule.
 model StockMovement {
-  id           String            @id @default(cuid())
-  variantId    String
-  locationId   String
-  type         StockMovementType
-  quantity     Decimal           @db.Decimal(12, 3)
-  balance      Decimal           @db.Decimal(12, 3)
-  unitCost     Int?
-  reason       String?
-  createdById  String
-  approvedById String?
+  id               String            @id @default(cuid())
+  variantId        String
+  locationId       String
+  type             StockMovementType
+  quantity         Decimal           @db.Decimal(12, 3)
+  balance          Decimal           @db.Decimal(12, 3)
+  unitCost         Int?
+  reason           String?
+  createdById      String
+  approvedById     String?
+  reasonCode       StockReasonCode?
   /// The sale behind a SALE or RETURN movement.
-  saleId       String?
-  createdAt    DateTime          @default(now())
+  saleId           String?
+  /// The refund behind a RETURN (a void has none: it's the whole sale).
+  refundId         String?
+  /// The transfer behind a TRANSFER_OUT or TRANSFER_IN.
+  transferId       String?
+  /// The goods receipt behind a RECEIPT.
+  goodsReceiptId   String?
+  /// The purchase return behind a PURCHASE_RETURN.
+  purchaseReturnId String?
+  createdAt        DateTime          @default(now())
 
-  variant    ProductVariant @relation(fields: [variantId], references: [id])
-  location   StockLocation  @relation(fields: [locationId], references: [id])
-  createdBy  User           @relation("StockMovementCreatedBy", fields: [createdById], references: [id])
-  approvedBy User?          @relation("StockMovementApprovedBy", fields: [approvedById], references: [id])
-  sale       Sale?          @relation(fields: [saleId], references: [id])
+  variant        ProductVariant  @relation(fields: [variantId], references: [id])
+  location       StockLocation   @relation(fields: [locationId], references: [id])
+  createdBy      User            @relation("StockMovementCreatedBy", fields: [createdById], references: [id])
+  approvedBy     User?           @relation("StockMovementApprovedBy", fields: [approvedById], references: [id])
+  sale           Sale?           @relation(fields: [saleId], references: [id])
+  refund         Refund?         @relation(fields: [refundId], references: [id])
+  transfer       StockTransfer?  @relation(fields: [transferId], references: [id])
+  goodsReceipt   GoodsReceipt?   @relation(fields: [goodsReceiptId], references: [id])
+  purchaseReturn PurchaseReturn? @relation(fields: [purchaseReturnId], references: [id])
 
   @@index([variantId, createdAt])
   @@index([locationId])
   @@index([saleId])
+  @@index([transferId])
+  @@index([goodsReceiptId])
+  @@index([purchaseReturnId])
+  @@index([createdAt])
+  @@index([type, createdAt])
+}
+
+/// Stock sent from one location to another. [number] counts up across the
+/// business (shown as TR-000123). Lines say what was sent and what arrived.
+model StockTransfer {
+  id             String              @id @default(cuid())
+  number         Int                 @unique @default(autoincrement())
+  fromLocationId String
+  toLocationId   String
+  status         StockTransferStatus @default(DRAFT)
+  note           String?
+  createdById    String
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  dispatchedAt   DateTime?
+  dispatchedById String?
+  receivedAt     DateTime?
+  receivedById   String?
+
+  fromLocation   StockLocation       @relation("TransferFrom", fields: [fromLocationId], references: [id])
+  toLocation     StockLocation       @relation("TransferTo", fields: [toLocationId], references: [id])
+  createdBy      User                @relation("TransferCreatedBy", fields: [createdById], references: [id])
+  dispatchedBy   User?               @relation("TransferDispatchedBy", fields: [dispatchedById], references: [id])
+  receivedBy     User?               @relation("TransferReceivedBy", fields: [receivedById], references: [id])
+  items          StockTransferItem[]
+  stockMovements StockMovement[]
+
+  @@index([status, createdAt])
+  @@index([fromLocationId])
+  @@index([toLocationId])
+}
+
+/// One item on a transfer. [quantityReceived] is null until it arrives; when
+/// it's less than [quantitySent], [discrepancyReason] says why.
+model StockTransferItem {
+  id                String   @id @default(cuid())
+  transferId        String
+  variantId         String
+  quantitySent      Decimal  @db.Decimal(12, 3)
+  quantityReceived  Decimal? @db.Decimal(12, 3)
+  discrepancyReason String?
+  sortOrder         Int      @default(0)
+
+  transfer StockTransfer  @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  variant  ProductVariant @relation(fields: [variantId], references: [id])
+
+  @@unique([transferId, variantId])
+}
+
+// ─── Purchasing ─────────────────────────────────────────────────────────────
+// Money is centavos (Int), quantities Decimal(12,3), as everywhere. Documents
+// are numbered across the business (PO-000123, GRN-000123, PR-000123) and are
+// never deleted: drafts are cancelled, invoices and payments voided.
+
+/// DRAFT: being put together; nothing is expected yet. ORDERED: sent to the
+/// supplier. PARTIALLY_RECEIVED: some of it has arrived. RECEIVED: every line
+/// arrived in full. CLOSED: ended short; what's still outstanding is no longer
+/// expected (the backorder is dropped). CANCELLED: dropped before anything arrived.
+enum PurchaseOrderStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CLOSED
+  CANCELLED
+}
+
+/// What the store ordered from a supplier, delivered to [locationId].
+/// [subtotal] is the sum of the lines' totals (lines without a cost add nothing).
+model PurchaseOrder {
+  id           String              @id @default(cuid())
+  number       Int                 @unique @default(autoincrement())
+  supplierId   String
+  locationId   String
+  status       PurchaseOrderStatus @default(DRAFT)
+  orderDate    DateTime            @default(now())
+  expectedDate DateTime?
+  notes        String?
+  subtotal     Int                 @default(0)
+  createdById  String
+  orderedAt    DateTime?
+  orderedById  String?
+  closedAt     DateTime?
+  closedById   String?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  supplier  Supplier            @relation(fields: [supplierId], references: [id])
+  location  StockLocation       @relation(fields: [locationId], references: [id])
+  createdBy User                @relation("PurchaseOrderCreatedBy", fields: [createdById], references: [id])
+  orderedBy User?               @relation("PurchaseOrderOrderedBy", fields: [orderedById], references: [id])
+  closedBy  User?               @relation("PurchaseOrderClosedBy", fields: [closedById], references: [id])
+  items     PurchaseOrderItem[]
+  receipts  GoodsReceipt[]
+
+  @@index([supplierId, createdAt])
+  @@index([status, createdAt])
+  @@index([locationId])
+}
+
+/// One item ordered. Name, SKU and unit are copied from the catalog, as sales do.
+/// [unitCost] is null when the price isn't known yet. [quantityReceived] adds up
+/// what confirmed receipts accepted; [quantityRejected] what they turned away
+/// (damaged or rejected). Outstanding = ordered − received.
+model PurchaseOrderItem {
+  id               String  @id @default(cuid())
+  purchaseOrderId  String
+  variantId        String
+  productName      String
+  variantName      String
+  sku              String?
+  unitSymbol       String
+  unitPrecision    Int
+  quantityOrdered  Decimal @db.Decimal(12, 3)
+  unitCost         Int?
+  lineTotal        Int?
+  quantityReceived Decimal @default(0) @db.Decimal(12, 3)
+  quantityRejected Decimal @default(0) @db.Decimal(12, 3)
+  sortOrder        Int     @default(0)
+
+  purchaseOrder PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  variant       ProductVariant        @relation(fields: [variantId], references: [id])
+  receiptItems  GoodsReceiptItem[]
+  invoiceItems  SupplierInvoiceItem[]
+
+  @@unique([purchaseOrderId, variantId])
+  @@index([variantId])
+}
+
+/// DRAFT: being counted at the door; stock hasn't changed. CONFIRMED: accepted
+/// quantities were added to stock (RECEIPT). CANCELLED: a draft dropped.
+enum GoodsReceiptStatus {
+  DRAFT
+  CONFIRMED
+  CANCELLED
+}
+
+/// A delivery from a supplier, against a purchase order or without one.
+/// Confirming adds only accepted quantities to stock at [locationId].
+model GoodsReceipt {
+  id              String             @id @default(cuid())
+  number          Int                @unique @default(autoincrement())
+  supplierId      String
+  purchaseOrderId String?
+  locationId      String
+  status          GoodsReceiptStatus @default(DRAFT)
+  receivedAt      DateTime           @default(now())
+  /// The supplier's delivery receipt or invoice number.
+  deliveryRef     String?
+  notes           String?
+  receivedById    String
+  confirmedAt     DateTime?
+  confirmedById   String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  supplier       Supplier           @relation(fields: [supplierId], references: [id])
+  purchaseOrder  PurchaseOrder?     @relation(fields: [purchaseOrderId], references: [id])
+  location       StockLocation      @relation(fields: [locationId], references: [id])
+  receivedBy     User               @relation("GoodsReceiptReceivedBy", fields: [receivedById], references: [id])
+  confirmedBy    User?              @relation("GoodsReceiptConfirmedBy", fields: [confirmedById], references: [id])
+  items          GoodsReceiptItem[]
+  stockMovements StockMovement[]
+  /// Purchase returns of goods from this delivery.
+  returns        PurchaseReturn[]   @relation("ReturnFromReceipt")
+  /// The purchase return this delivery replaces goods for, when it does.
+  replacementFor PurchaseReturn?    @relation("ReturnReplacement")
+
+  @@index([supplierId, createdAt])
+  @@index([purchaseOrderId])
+  @@index([status, createdAt])
+  @@index([locationId])
+}
+
+/// One item delivered: received = accepted + damaged + rejected. Only
+/// [quantityAccepted] ever reaches stock. [unitCost] is what the store pays per
+/// unit (from the order line when not given); it updates the item's cost.
+model GoodsReceiptItem {
+  id                  String  @id @default(cuid())
+  goodsReceiptId      String
+  variantId           String
+  purchaseOrderItemId String?
+  quantityReceived    Decimal @db.Decimal(12, 3)
+  quantityAccepted    Decimal @db.Decimal(12, 3)
+  quantityDamaged     Decimal @default(0) @db.Decimal(12, 3)
+  quantityRejected    Decimal @default(0) @db.Decimal(12, 3)
+  unitCost            Int?
+  rejectionReason     String?
+  sortOrder           Int     @default(0)
+
+  goodsReceipt      GoodsReceipt          @relation(fields: [goodsReceiptId], references: [id], onDelete: Cascade)
+  variant           ProductVariant        @relation(fields: [variantId], references: [id])
+  purchaseOrderItem PurchaseOrderItem?    @relation(fields: [purchaseOrderItemId], references: [id])
+  invoiceItems      SupplierInvoiceItem[]
+  returnItems       PurchaseReturnItem[]
+
+  @@unique([goodsReceiptId, variantId])
+  @@index([purchaseOrderItemId])
+}
+
+/// UNPAID / PARTIALLY_PAID / PAID follow what's been paid and credited against
+/// the total. VOID: entered by mistake; only possible before anything was paid.
+enum SupplierInvoiceStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  VOID
+}
+
+/// How an invoice line compares with what was ordered and accepted.
+enum InvoiceMatchStatus {
+  MATCHED
+  QTY_MISMATCH
+  PRICE_MISMATCH
+}
+
+/// What a supplier billed. [invoiceNo] is unique per supplier (stored
+/// uppercase). total = subtotal + vat. Balance = total − amountPaid −
+/// amountCredited (credits come from purchase returns).
+model SupplierInvoice {
+  id             String                @id @default(cuid())
+  supplierId     String
+  invoiceNo      String
+  invoiceDate    DateTime
+  dueDate        DateTime
+  subtotal       Int
+  vat            Int                   @default(0)
+  total          Int
+  amountPaid     Int                   @default(0)
+  amountCredited Int                   @default(0)
+  status         SupplierInvoiceStatus @default(UNPAID)
+  notes          String?
+  createdById    String
+  voidedAt       DateTime?
+  voidedById     String?
+  voidReason     String?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  supplier    Supplier                    @relation(fields: [supplierId], references: [id])
+  createdBy   User                        @relation("SupplierInvoiceCreatedBy", fields: [createdById], references: [id])
+  voidedBy    User?                       @relation("SupplierInvoiceVoidedBy", fields: [voidedById], references: [id])
+  items       SupplierInvoiceItem[]
+  allocations SupplierPaymentAllocation[]
+  credits     PurchaseReturn[]
+
+  @@unique([supplierId, invoiceNo])
+  @@index([status, dueDate])
+  @@index([invoiceDate])
+}
+
+/// One billed line, linked to the order line and/or receipt line it's for.
+/// [matchStatus] is null for a line linked to neither.
+model SupplierInvoiceItem {
+  id                  String              @id @default(cuid())
+  invoiceId           String
+  variantId           String?
+  purchaseOrderItemId String?
+  goodsReceiptItemId  String?
+  description         String
+  quantity            Decimal             @db.Decimal(12, 3)
+  unitCost            Int
+  lineTotal           Int
+  matchStatus         InvoiceMatchStatus?
+  sortOrder           Int                 @default(0)
+
+  invoice           SupplierInvoice    @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  variant           ProductVariant?    @relation(fields: [variantId], references: [id])
+  purchaseOrderItem PurchaseOrderItem? @relation(fields: [purchaseOrderItemId], references: [id])
+  goodsReceiptItem  GoodsReceiptItem?  @relation(fields: [goodsReceiptItemId], references: [id])
+
+  @@index([invoiceId])
+}
+
+enum SupplierPaymentMethod {
+  CASH
+  BANK_TRANSFER
+  CHECK
+  GCASH
+  OTHER
+}
+
+/// Money paid to a supplier, spread across their invoices (allocations add up
+/// to [amount]). Voided with a reason, which gives the invoices their balance back.
+model SupplierPayment {
+  id          String                @id @default(cuid())
+  number      Int                   @unique @default(autoincrement())
+  supplierId  String
+  paidAt      DateTime
+  method      SupplierPaymentMethod
+  reference   String?
+  amount      Int
+  notes       String?
+  createdById String
+  createdAt   DateTime              @default(now())
+  voidedAt    DateTime?
+  voidedById  String?
+  voidReason  String?
+
+  supplier    Supplier                    @relation(fields: [supplierId], references: [id])
+  createdBy   User                        @relation("SupplierPaymentCreatedBy", fields: [createdById], references: [id])
+  voidedBy    User?                       @relation("SupplierPaymentVoidedBy", fields: [voidedById], references: [id])
+  allocations SupplierPaymentAllocation[]
+
+  @@index([supplierId, paidAt])
+  @@index([paidAt])
+}
+
+model SupplierPaymentAllocation {
+  id        String @id @default(cuid())
+  paymentId String
+  invoiceId String
+  amount    Int
+
+  payment SupplierPayment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoice SupplierInvoice @relation(fields: [invoiceId], references: [id])
+
+  @@unique([paymentId, invoiceId])
+  @@index([invoiceId])
+}
+
+/// DRAFT: being put together; nothing moved. SENT: handed back to the supplier
+/// (from-stock lines took stock out). SETTLED: the supplier gave a credit, a
+/// replacement or a refund. CANCELLED: a draft dropped.
+enum PurchaseReturnStatus {
+  DRAFT
+  SENT
+  SETTLED
+  CANCELLED
+}
+
+/// CREDIT: lowers what the store owes ([invoiceId] when applied to one invoice,
+/// otherwise against the supplier's balance). REPLACEMENT: the goods come again,
+/// on a linked goods receipt. REFUND: the supplier paid the money back.
+enum PurchaseReturnSettlement {
+  CREDIT
+  REPLACEMENT
+  REFUND
+}
+
+enum PurchaseReturnReason {
+  DEFECTIVE
+  WRONG_ITEM
+  EXPIRED
+  OVER_DELIVERY
+  OTHER
+}
+
+/// Goods sent back to a supplier. [creditAmount] is what the supplier credited
+/// or refunded (centavos), set when it's settled that way.
+model PurchaseReturn {
+  id                   String                    @id @default(cuid())
+  number               Int                       @unique @default(autoincrement())
+  supplierId           String
+  locationId           String
+  goodsReceiptId       String?
+  status               PurchaseReturnStatus      @default(DRAFT)
+  settlement           PurchaseReturnSettlement?
+  creditAmount         Int                       @default(0)
+  invoiceId            String?
+  replacementReceiptId String?                   @unique
+  notes                String?
+  createdById          String
+  sentAt               DateTime?
+  sentById             String?
+  settledAt            DateTime?
+  settledById          String?
+  createdAt            DateTime                  @default(now())
+  updatedAt            DateTime                  @updatedAt
+
+  supplier           Supplier             @relation(fields: [supplierId], references: [id])
+  location           StockLocation        @relation(fields: [locationId], references: [id])
+  goodsReceipt       GoodsReceipt?        @relation("ReturnFromReceipt", fields: [goodsReceiptId], references: [id])
+  invoice            SupplierInvoice?     @relation(fields: [invoiceId], references: [id])
+  replacementReceipt GoodsReceipt?        @relation("ReturnReplacement", fields: [replacementReceiptId], references: [id])
+  createdBy          User                 @relation("PurchaseReturnCreatedBy", fields: [createdById], references: [id])
+  sentBy             User?                @relation("PurchaseReturnSentBy", fields: [sentById], references: [id])
+  settledBy          User?                @relation("PurchaseReturnSettledBy", fields: [settledById], references: [id])
+  items              PurchaseReturnItem[]
+  stockMovements     StockMovement[]
+
+  @@index([supplierId, createdAt])
+  @@index([status, createdAt])
+  @@index([goodsReceiptId])
+}
+
+/// One item going back. [fromStock]: it's on the shelf, so sending it takes
+/// stock out (PURCHASE_RETURN). Otherwise it's damaged or rejected goods from
+/// [goodsReceiptItemId] that never entered stock: recorded, nothing moves.
+model PurchaseReturnItem {
+  id                 String               @id @default(cuid())
+  returnId           String
+  variantId          String
+  goodsReceiptItemId String?
+  fromStock          Boolean              @default(true)
+  quantity           Decimal              @db.Decimal(12, 3)
+  unitCost           Int?
+  reason             PurchaseReturnReason
+  note               String?
+  sortOrder          Int                  @default(0)
+
+  purchaseReturn   PurchaseReturn    @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  variant          ProductVariant    @relation(fields: [variantId], references: [id])
+  goodsReceiptItem GoodsReceiptItem? @relation(fields: [goodsReceiptItemId], references: [id])
+
+  @@index([returnId])
+  @@index([goodsReceiptItemId])
 }
 
 // ─── Sales ──────────────────────────────────────────────────────────────────
@@ -354,6 +948,8 @@ model Sale {
   status              SaleStatus           @default(COMPLETED)
   cashierId           String
   locationId          String
+  /// Who bought it, when the cashier attached a customer. Optional.
+  customerId          String?
   subtotal            Int
   lessVat             Int                  @default(0)
   discountTotal       Int
@@ -377,6 +973,7 @@ model Sale {
   cashier        User            @relation("SaleCashier", fields: [cashierId], references: [id])
   voidedBy       User?           @relation("SaleVoidedBy", fields: [voidedById], references: [id])
   location       StockLocation   @relation(fields: [locationId], references: [id])
+  customer       Customer?       @relation(fields: [customerId], references: [id])
   items          SaleItem[]
   payments       Payment[]
   refunds        Refund[]
@@ -384,11 +981,14 @@ model Sale {
 
   @@index([createdAt])
   @@index([cashierId, createdAt])
+  @@index([locationId, createdAt])
+  @@index([customerId, createdAt])
 }
 
 /// One line. [quantity] is at the unit's precision; [lineTotal] is what the
 /// customer paid for it after every discount, including its share of the
-/// order discount, so refunds and VAT work line by line.
+/// order discount, so refunds and VAT work line by line. [unitPrice] and
+/// [unitCost] include the line's modifiers.
 model SaleItem {
   id               String  @id @default(cuid())
   saleId           String
@@ -410,12 +1010,34 @@ model SaleItem {
   refundedAmount   Int     @default(0)
   sortOrder        Int
 
-  sale        Sale           @relation(fields: [saleId], references: [id])
-  variant     ProductVariant @relation(fields: [variantId], references: [id])
+  sale        Sale               @relation(fields: [saleId], references: [id])
+  variant     ProductVariant     @relation(fields: [variantId], references: [id])
   refundItems RefundItem[]
+  modifiers   SaleItemModifier[]
 
   @@index([saleId])
   @@index([variantId])
+}
+
+/// A modifier chosen on a sale line, copied at checkout (names, price, cost
+/// and the stock it used per item), so catalog changes never rewrite it.
+model SaleItemModifier {
+  id            String  @id @default(cuid())
+  saleItemId    String
+  modifierId    String
+  groupName     String
+  name          String
+  priceDelta    Int
+  costDelta     Int?
+  variantId     String?
+  stockQuantity Decimal @db.Decimal(12, 3)
+  sortOrder     Int     @default(0)
+
+  saleItem SaleItem @relation(fields: [saleItemId], references: [id], onDelete: Cascade)
+  modifier Modifier @relation(fields: [modifierId], references: [id])
+
+  @@index([saleItemId])
+  @@index([modifierId])
 }
 
 /// How the sale was paid; a sale can be split. Only cash may exceed what's
@@ -433,35 +1055,186 @@ model Payment {
   @@index([saleId])
 }
 
-/// Money and goods returned for some of a sale's items. Admin only.
+/// Why a customer brought something back.
+enum RefundReason {
+  DEFECTIVE
+  WRONG_ITEM
+  CHANGED_MIND
+  EXPIRED
+  OTHER
+}
+
+/// What happens to a returned item. RESTOCK: back on the shelf, sellable
+/// (RETURN). DAMAGED: came back unsellable, written off straight away (RETURN
+/// then WASTE, so stock doesn't rise but the ledger shows it). NOT_RETURNED:
+/// money back without the goods (nothing moves).
+/// What a sales return starts on: Restock, or nothing so the cashier picks for every line.
+enum DefaultReturnDisposition {
+  RESTOCK
+  ASK
+}
+
+enum ReturnDisposition {
+  RESTOCK
+  DAMAGED
+  NOT_RETURNED
+}
+
+/// Money and goods returned for some of a sale's items (a sales return).
+/// Admin only. [reasonCode] says why, [reason] is an optional note.
 model Refund {
   id          String        @id @default(cuid())
   saleId      String
   amount      Int
   method      PaymentMethod @default(CASH)
-  reason      String
+  reasonCode  RefundReason  @default(OTHER)
+  reason      String?
   createdById String
   createdAt   DateTime      @default(now())
 
-  sale      Sale         @relation(fields: [saleId], references: [id])
-  createdBy User         @relation(fields: [createdById], references: [id])
-  items     RefundItem[]
+  sale           Sale            @relation(fields: [saleId], references: [id])
+  createdBy      User            @relation(fields: [createdById], references: [id])
+  items          RefundItem[]
+  stockMovements StockMovement[]
 
   @@index([saleId])
+  @@index([createdAt])
 }
 
 model RefundItem {
-  id         String  @id @default(cuid())
-  refundId   String
-  saleItemId String
-  quantity   Decimal @db.Decimal(12, 3)
-  amount     Int
+  id          String            @id @default(cuid())
+  refundId    String
+  saleItemId  String
+  quantity    Decimal           @db.Decimal(12, 3)
+  amount      Int
+  disposition ReturnDisposition @default(RESTOCK)
 
   refund   Refund   @relation(fields: [refundId], references: [id])
   saleItem SaleItem @relation(fields: [saleItemId], references: [id])
 
   @@index([refundId])
   @@index([saleItemId])
+}
+
+// ─── Suppliers & customers ──────────────────────────────────────────────────
+
+/// Who the store buys from: the anchor for purchase orders, receipts, invoices,
+/// payments and purchase returns. Archived, never deleted, because those
+/// documents point at it. [name] is unique ignoring case (checked by the API);
+/// [code] is an optional short code, stored uppercase. [paymentTermsDays] is
+/// how long the store has to pay an invoice (30 = "net 30").
+model Supplier {
+  id               String        @id @default(cuid())
+  code             String?       @unique
+  name             String
+  contactName      String?
+  email            String?
+  phone            String?
+  address          String?
+  tin              String?
+  paymentTermsDays Int?
+  notes            String?
+  status           CatalogStatus @default(ACTIVE)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  purchaseOrders PurchaseOrder[]
+  goodsReceipts  GoodsReceipt[]
+  invoices       SupplierInvoice[]
+  payments       SupplierPayment[]
+  returns        PurchaseReturn[]
+
+  @@index([status, name])
+}
+
+/// Someone who buys from the store, so their sales can be found again. Any
+/// signed-in user can look one up or quick-add one (name and phone) at the
+/// register; editing and archiving need CUSTOMERS_MANAGE. [phone] and [email]
+/// are unique when set: [email] is stored lowercase, [phone] as typed but with
+/// spaces and dashes removed. Archived, never deleted: sales point at them.
+model Customer {
+  id          String        @id @default(cuid())
+  name        String
+  phone       String?       @unique
+  email       String?       @unique
+  address     String?
+  tin         String?
+  notes       String?
+  status      CatalogStatus @default(ACTIVE)
+  createdById String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  createdBy User?  @relation("CustomerCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  sales     Sale[]
+
+  @@index([status, name])
+}
+
+// ─── Notifications ──────────────────────────────────────────────────────────
+
+/// What a notification is about, for the bell's tabs. (Purchase orders will add ORDERS.)
+enum NotificationCategory {
+  STOCK
+  SALES
+  SYSTEM
+}
+
+/// LOW_STOCK / OUT_OF_STOCK: a stock change took an item to its low-stock
+/// threshold or out of stock (only when it crosses, never again while it stays
+/// there). SALE_REFUNDED / SALE_VOIDED: money went back. EMPLOYEE_JOINED: an
+/// invited employee set up their account. STORE_SETUP_CHANGED: VAT or the
+/// below-zero stock rule changed.
+enum NotificationType {
+  LOW_STOCK
+  OUT_OF_STOCK
+  SALE_REFUNDED
+  SALE_VOIDED
+  EMPLOYEE_JOINED
+  STORE_SETUP_CHANGED
+}
+
+/// What a notification points at, so the app can open it.
+enum NotificationEntity {
+  VARIANT
+  SALE
+  USER
+  SETTINGS
+}
+
+/// Something worth knowing, written when it happens (never worked out later),
+/// with the words to show. Admins see every notification; employees only
+/// those with a [permission] they were granted. Whoever caused it ([actorId])
+/// doesn't get it. Read state is per person (NotificationRead).
+model Notification {
+  id         String               @id @default(cuid())
+  category   NotificationCategory
+  type       NotificationType
+  title      String
+  body       String?
+  entityType NotificationEntity?
+  entityId   String?
+  permission Permission?
+  actorId    String?
+  createdAt  DateTime             @default(now())
+
+  actor User?              @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+  reads NotificationRead[]
+
+  @@index([createdAt])
+  @@index([category, createdAt])
+}
+
+model NotificationRead {
+  notificationId String
+  userId         String
+  readAt         DateTime @default(now())
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([notificationId, userId])
+  @@index([userId])
 }
 
 // ─── Store ──────────────────────────────────────────────────────────────────
@@ -512,7 +1285,24 @@ model StoreProfile {
   setupUpdatedAt     DateTime?
   setupUpdatedById   String?
 
-  logoFile       File? @relation(fields: [logoFileId], references: [id], onDelete: SetNull)
-  updatedBy      User? @relation("StoreDetailsUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
-  setupUpdatedBy User? @relation("StoreSetupUpdatedBy", fields: [setupUpdatedById], references: [id], onDelete: SetNull)
+  /// Purchasing & inventory preferences: defaults the flows start from, never
+  /// applied to documents already made. A supplier without payment terms gets
+  /// the default; purchase orders and deliveries go to the receiving location
+  /// unless another is picked; over-receiving lets anyone confirm more than a
+  /// PO ordered; new variants start with the low-stock line; slow movers look
+  /// back this many days; returns start on Restock or make the cashier choose.
+  defaultPaymentTermsDays    Int?
+  defaultReceivingLocationId String?
+  allowOverReceive           Boolean                  @default(false)
+  defaultLowStockThreshold   Decimal?                 @db.Decimal(12, 3)
+  slowMoverDays              Int                      @default(30)
+  defaultReturnDisposition   DefaultReturnDisposition @default(RESTOCK)
+  preferencesUpdatedAt       DateTime?
+  preferencesUpdatedById     String?
+
+  logoFile                 File?          @relation(fields: [logoFileId], references: [id], onDelete: SetNull)
+  updatedBy                User?          @relation("StoreDetailsUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  setupUpdatedBy           User?          @relation("StoreSetupUpdatedBy", fields: [setupUpdatedById], references: [id], onDelete: SetNull)
+  preferencesUpdatedBy     User?          @relation("StorePreferencesUpdatedBy", fields: [preferencesUpdatedById], references: [id], onDelete: SetNull)
+  defaultReceivingLocation StockLocation? @relation(fields: [defaultReceivingLocationId], references: [id], onDelete: SetNull)
 }

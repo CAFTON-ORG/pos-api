@@ -1,13 +1,15 @@
 import prisma from "../utils/prisma";
 import { unitFields } from "./unit.repository";
-import type { PaymentMethod, Prisma, SaleStatus } from "../generated/prisma/client";
+import type { PaymentMethod, Prisma, RefundReason, ReturnDisposition, SaleStatus } from "../generated/prisma/client";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
 export const saleDetail = {
   cashier: { select: { id: true, name: true } },
+  customer: { select: { id: true, name: true, phone: true } },
+  location: { select: { id: true, name: true } },
   voidedBy: { select: { name: true } },
-  items: { orderBy: { sortOrder: "asc" } },
+  items: { orderBy: { sortOrder: "asc" }, include: { modifiers: { orderBy: { sortOrder: "asc" } } } },
   payments: true,
   refunds: {
     orderBy: { createdAt: "asc" },
@@ -20,6 +22,8 @@ export type SaleDetail = Prisma.SaleGetPayload<{ include: typeof saleDetail }>;
 /** What the sales list, its summary and its export can be narrowed to. `to` is exclusive. */
 export type SaleFilters = {
   cashierId?: string;
+  locationId?: string;
+  customerId?: string;
   status?: SaleStatus;
   method?: PaymentMethod;
   from?: Date;
@@ -27,9 +31,11 @@ export type SaleFilters = {
 };
 
 /** The same filters, as a query: one place, so the list, summary and export always agree. */
-function saleWhere({ cashierId, status, method, from, to }: SaleFilters): Prisma.SaleWhereInput {
+function saleWhere({ cashierId, locationId, customerId, status, method, from, to }: SaleFilters): Prisma.SaleWhereInput {
   return {
     cashierId,
+    locationId,
+    customerId,
     status,
     ...(method && { payments: { some: { method } } }),
     ...((from || to) && { createdAt: { ...(from && { gte: from }), ...(to && { lt: to }) } }),
@@ -49,7 +55,7 @@ export default class SaleRepo {
     return prisma.sale.findUnique({ where: { clientRequestId }, include: saleDetail });
   }
 
-  /** What checkout needs to know about each variant being sold. */
+  /** What checkout needs to know about each variant being sold, with the modifiers its product offers. */
   static async findVariantsForSale(ids: string[]) {
     return prisma.productVariant.findMany({
       where: { id: { in: ids } },
@@ -62,9 +68,58 @@ export default class SaleRepo {
         trackStock: true,
         status: true,
         unit: { select: unitFields },
-        product: { select: { name: true, status: true } },
+        product: {
+          select: {
+            name: true,
+            status: true,
+            modifierGroups: {
+              orderBy: { sortOrder: "asc" },
+              select: {
+                group: {
+                  select: {
+                    id: true,
+                    name: true,
+                    minSelect: true,
+                    maxSelect: true,
+                    status: true,
+                    modifiers: {
+                      where: { status: "ACTIVE" },
+                      orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+                      select: {
+                        id: true,
+                        name: true,
+                        priceDelta: true,
+                        costDelta: true,
+                        variantId: true,
+                        stockQuantity: true,
+                        variant: {
+                          select: {
+                            name: true,
+                            cost: true,
+                            trackStock: true,
+                            unit: { select: unitFields },
+                            product: { select: { name: true } },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
     });
+  }
+
+  /** Which of these variants have their stock tracked: only those go back on the shelf. */
+  static async findTrackedIds(ids: string[]) {
+    const rows = await prisma.productVariant.findMany({
+      where: { id: { in: ids }, trackStock: true },
+      select: { id: true },
+    });
+    return new Set(rows.map((r) => r.id));
   }
 
   static async listPaginated({ page, pageSize, ...filters }: { page: number; pageSize: number } & SaleFilters) {
@@ -78,6 +133,8 @@ export default class SaleRepo {
         take: pageSize,
         include: {
           cashier: { select: { id: true, name: true } },
+          customer: { select: { id: true, name: true } },
+          location: { select: { id: true, name: true } },
           payments: { select: { method: true } },
           _count: { select: { items: true } },
         },
@@ -120,6 +177,8 @@ export default class SaleRepo {
         vatAmount: true,
         total: true,
         cashier: { select: { name: true } },
+        customer: { select: { name: true } },
+        location: { select: { name: true } },
         payments: { select: { method: true } },
         refunds: { select: { amount: true } },
         _count: { select: { items: true } },
@@ -147,4 +206,77 @@ export default class SaleRepo {
   static async createRefund(db: Db, data: Prisma.RefundUncheckedCreateInput) {
     return db.refund.create({ data });
   }
+
+  /** One page of returns (refunds) across sales, newest first, with the totals for every match. */
+  static async listReturns({ page, pageSize, ...filters }: { page: number; pageSize: number } & ReturnFilters) {
+    const where = returnWhere(filters);
+    const [items, total, sums, byDisposition] = await prisma.$transaction([
+      prisma.refund.findMany({
+        where,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: {
+          createdBy: { select: { id: true, name: true } },
+          sale: {
+            select: {
+              id: true,
+              receiptNo: true,
+              cashier: { select: { id: true, name: true } },
+              customer: { select: { id: true, name: true } },
+              location: { select: { id: true, name: true } },
+            },
+          },
+          items: {
+            include: {
+              saleItem: {
+                select: {
+                  productName: true,
+                  variantName: true,
+                  unitSymbol: true,
+                  unitPrecision: true,
+                  sortOrder: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.refund.count({ where }),
+      prisma.refund.aggregate({ where, _sum: { amount: true } }),
+      prisma.refundItem.groupBy({
+        by: ["disposition"],
+        where: { refund: where },
+        orderBy: { disposition: "asc" },
+        _sum: { quantity: true },
+      }),
+    ]);
+    return { items, total, amount: sums._sum.amount ?? 0, byDisposition };
+  }
+}
+
+/** What the returns list can be narrowed to. Dates are when the refund was made; `to` is exclusive. */
+export type ReturnFilters = {
+  from?: Date;
+  to?: Date;
+  /** Who rang up the sale. */
+  cashierId?: string;
+  /** Who processed the return. */
+  processedById?: string;
+  reasonCode?: RefundReason;
+  /** Returns with at least one line handled this way. */
+  disposition?: ReturnDisposition;
+  locationId?: string;
+  customerId?: string;
+  receiptNo?: number;
+};
+
+function returnWhere(f: ReturnFilters): Prisma.RefundWhereInput {
+  return {
+    createdById: f.processedById,
+    reasonCode: f.reasonCode,
+    ...(f.disposition && { items: { some: { disposition: f.disposition } } }),
+    ...((f.from || f.to) && { createdAt: { ...(f.from && { gte: f.from }), ...(f.to && { lt: f.to }) } }),
+    sale: { cashierId: f.cashierId, locationId: f.locationId, customerId: f.customerId, receiptNo: f.receiptNo },
+  };
 }

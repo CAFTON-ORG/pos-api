@@ -1,5 +1,6 @@
 import prisma from "../utils/prisma";
-import { Prisma, type StockMovementType } from "../generated/prisma/client";
+import { Prisma, type StockMovementType, type StockReasonCode } from "../generated/prisma/client";
+import NotificationService from "../services/notification.service";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -51,9 +52,27 @@ export default class StockRepo {
       reason: string | null;
       createdById: string;
       approvedById?: string | null;
+      reasonCode?: StockReasonCode | null;
+      /**
+       * The document behind it: a sale (and the refund, for a refund's RETURN), a
+       * transfer, a goods receipt or a purchase return. At most one (a database check).
+       */
       saleId?: string | null;
+      refundId?: string | null;
+      transferId?: string | null;
+      goodsReceiptId?: string | null;
+      purchaseReturnId?: string | null;
     },
   ) {
-    return db.stockMovement.create({ data });
+    const movement = await db.stockMovement.create({ data });
+    // Every stock change passes here, so this is where "just ran out" / "just went low" is noticed.
+    await NotificationService.onStockChange(db, {
+      variantId: data.variantId,
+      locationId: data.locationId,
+      before: data.balance.minus(data.quantity),
+      after: data.balance,
+      actorId: data.createdById,
+    });
+    return movement;
   }
 }

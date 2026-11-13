@@ -77,6 +77,17 @@ describe("Settings", () => {
           updatedAt: null,
           updatedBy: null,
         },
+        preferences: {
+          defaultPaymentTermsDays: null,
+          defaultReceivingLocationId: null,
+          defaultReceivingLocation: null,
+          allowOverReceive: false,
+          defaultLowStockThreshold: null,
+          slowMoverDays: 30,
+          defaultReturnDisposition: "RESTOCK",
+          updatedAt: null,
+          updatedBy: null,
+        },
       });
     });
 
@@ -181,6 +192,63 @@ describe("Settings", () => {
       expect(res.status).to.equal(200);
       expect(await settings()).to.include({ allowNegativeStock: true, vatRegistered: false });
       await saveSetup({ allowNegativeStock: false });
+    });
+
+    it("saves purchasing and inventory preferences, refusing a stale copy or a location that can't receive", async () => {
+      const savePrefs = (body: object, token = admin) =>
+        request(app).patch("/api/settings/preferences").set("Authorization", token).send(body);
+      expect((await savePrefs({ slowMoverDays: 60 }, employee)).status).to.equal(403);
+      expect((await savePrefs({})).status).to.equal(400);
+      expect((await savePrefs({ slowMoverDays: 0 })).status).to.equal(400);
+      expect((await savePrefs({ defaultLowStockThreshold: "-1" })).status).to.equal(400);
+      expect((await savePrefs({ defaultReceivingLocationId: "nowhere" })).status).to.equal(404);
+
+      const all = await settings();
+      const before = all.preferences;
+      const saved = await savePrefs({
+        defaultPaymentTermsDays: 15,
+        allowOverReceive: true,
+        defaultLowStockThreshold: "2.5",
+        slowMoverDays: 60,
+        defaultReturnDisposition: "ASK",
+        expectedUpdatedAt: before.updatedAt,
+      });
+      expect(saved.status, JSON.stringify(saved.body)).to.equal(200);
+      expect(saved.body.message).to.include({
+        defaultPaymentTermsDays: 15,
+        allowOverReceive: true,
+        defaultLowStockThreshold: "2.5",
+        slowMoverDays: 60,
+        defaultReturnDisposition: "ASK",
+      });
+      expect(saved.body.message.updatedBy).to.deep.equal({ id: "admin-1", name: "admin-1" });
+
+      // Someone saving from the copy before that is told it's out of date.
+      const stale = await savePrefs({ slowMoverDays: 90, expectedUpdatedAt: before.updatedAt });
+      expect(stale.status).to.equal(409);
+      expect(stale.body.message).to.equal("Someone else changed these preferences. Reload to see their changes.");
+
+      // The store's setup and details have their own saves: a preferences save doesn't touch them.
+      const now = await settings();
+      expect(now.preferences.slowMoverDays).to.equal(60);
+      expect(now.setupUpdatedAt).to.equal(all.setupUpdatedAt);
+      expect(now.store.updatedAt).to.equal(all.store.updatedAt);
+
+      const warehouse = await prisma.stockLocation.create({ data: { name: "Archived WH", status: "ARCHIVED" } });
+      const archived = await savePrefs({ defaultReceivingLocationId: warehouse.id });
+      expect(archived.status).to.equal(400);
+      expect(archived.body.message).to.equal("Archived WH is archived. Restore it first.");
+      await prisma.stockLocation.delete({ where: { id: warehouse.id } });
+
+      const reset = await savePrefs({
+        defaultPaymentTermsDays: null,
+        allowOverReceive: false,
+        defaultLowStockThreshold: null,
+        slowMoverDays: 30,
+        defaultReturnDisposition: "RESTOCK",
+      });
+      expect(reset.status).to.equal(200);
+      expect(reset.body.message.defaultLowStockThreshold).to.equal(null);
     });
 
     it("refuses a logo while image storage isn't set up", async () => {

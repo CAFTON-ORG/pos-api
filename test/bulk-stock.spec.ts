@@ -83,7 +83,8 @@ describe("Receiving deliveries and counting stock", () => {
 
         const movement = await prisma.stockMovement.findFirstOrThrow({ where: { variantId: milk, type: "RESTOCK" } });
         expect(movement.reason).to.equal("Delivery DR-001 · Morning truck");
-        expect(await costOf(milk)).to.equal(3200);
+        // Moving average: 4 on hand at ₱30.00 and 12 more at ₱32.00 → ₱31.50.
+        expect(await costOf(milk)).to.equal(3150);
         expect(await costOf(rice)).to.equal(3000);
       });
 

@@ -1,5 +1,5 @@
 import prisma from "../utils/prisma";
-import type { Prisma } from "../generated/prisma/client";
+import type { DefaultReturnDisposition, Prisma } from "../generated/prisma/client";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -25,6 +25,25 @@ export type StoreProfileFields = {
 /** How the store sells: changed by admins in Settings. */
 export type StoreSetupFields = { vatRegistered: boolean; allowNegativeStock: boolean };
 
+/** Purchasing & inventory preferences: the defaults flows start from. Changed by admins in Settings. */
+export type StorePreferenceFields = {
+  defaultPaymentTermsDays: number | null;
+  defaultReceivingLocationId: string | null;
+  allowOverReceive: boolean;
+  defaultLowStockThreshold: Prisma.Decimal | null;
+  slowMoverDays: number;
+  defaultReturnDisposition: DefaultReturnDisposition;
+};
+
+const PREFERENCES = {
+  defaultPaymentTermsDays: true,
+  defaultReceivingLocationId: true,
+  allowOverReceive: true,
+  defaultLowStockThreshold: true,
+  slowMoverDays: true,
+  defaultReturnDisposition: true,
+} as const;
+
 // The store has exactly one profile row.
 const ID = 1;
 // The row is created by whichever is saved first, details or setup; a setup saved first needs a name.
@@ -34,6 +53,8 @@ const include = {
   logoFile: { select: { id: true, key: true } },
   updatedBy: { select: { id: true, name: true } },
   setupUpdatedBy: { select: { id: true, name: true } },
+  preferencesUpdatedBy: { select: { id: true, name: true } },
+  defaultReceivingLocation: { select: { id: true, name: true, status: true } },
 } as const;
 
 export default class StoreProfileRepo {
@@ -46,6 +67,21 @@ export default class StoreProfileRepo {
     return db.storeProfile.findUnique({
       where: { id: ID },
       select: { vatRegistered: true, allowNegativeStock: true },
+    });
+  }
+
+  /** Just the preferences, for the flows that start from them. Null before the row exists. */
+  static async findPreferences(db: Db = prisma): Promise<StorePreferenceFields | null> {
+    return db.storeProfile.findUnique({ where: { id: ID }, select: PREFERENCES });
+  }
+
+  static async savePreferences(data: Partial<StorePreferenceFields>, updatedById: string) {
+    const fields = { ...data, preferencesUpdatedById: updatedById, preferencesUpdatedAt: new Date() };
+    return prisma.storeProfile.upsert({
+      where: { id: ID },
+      create: { id: ID, name: PLACEHOLDER_NAME, ...fields },
+      update: fields,
+      include,
     });
   }
 

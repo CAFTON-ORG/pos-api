@@ -10,6 +10,7 @@ import RedisKeys from "../utils/redis-keys.util";
 import durationToMs from "../utils/duration.util";
 import ApiError from "../utils/api-error.util";
 import PermissionUtil from "../utils/permission.util";
+import NotificationService from "./notification.service";
 import { ACCESS_TOKEN_EXPIRY, GOOGLE_ALLOWED_HD, REFRESH_TOKEN_EXPIRY } from "../config";
 import type { Permission, Role, User } from "../generated/prisma/client";
 
@@ -113,7 +114,10 @@ export default class AuthService {
     }
 
     if (user.status === "DISABLED") throw new ApiError(403, DISABLED_MESSAGE);
-    if (user.status === "INVITED") user = await UserRepo.update(user.id, { status: "ACTIVE" });
+    if (user.status === "INVITED") {
+      user = await UserRepo.update(user.id, { status: "ACTIVE" });
+      await NotificationService.onEmployeeJoined(user);
+    }
 
     return this.completeLogin(user, ctx);
   }
@@ -136,6 +140,7 @@ export default class AuthService {
 
     await UserAuthRepo.upsertPassword(user.id, await PasswordUtil.hash(password));
     const activated = await UserRepo.update(user.id, { status: "ACTIVE" });
+    await NotificationService.onEmployeeJoined(activated);
 
     return this.completeLogin(activated, ctx);
   }

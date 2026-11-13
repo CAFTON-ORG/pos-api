@@ -3,11 +3,12 @@ import Joi from "joi";
 import EmployeeService from "../services/employee.service";
 import PaginationUtil from "../utils/pagination.util";
 import ApiError from "../utils/api-error.util";
-import { ALL_PERMISSIONS } from "../utils/permission.util";
+import PermissionUtil, { ALL_PERMISSIONS } from "../utils/permission.util";
 import { EMPLOYEE_SORTS } from "../repositories/user.repository";
 
 const ROLES = ["ADMIN", "EMPLOYEE"];
 const STATUSES = ["INVITED", "ACTIVE", "DISABLED"];
+const locationIdsSchema = Joi.array().items(Joi.string().trim().min(1).max(40)).unique().max(50);
 
 export default class EmployeeCtrl {
   static async list(req: Request, res: Response) {
@@ -69,7 +70,7 @@ export default class EmployeeCtrl {
   }
 
   static async invite(req: Request, res: Response) {
-    const { email, name, role, permissions } = req.body ?? {};
+    const { email, name, role, permissions, locationIds } = req.body ?? {};
 
     const schema = Joi.object({
       email: Joi.string().email().required(),
@@ -81,13 +82,19 @@ export default class EmployeeCtrl {
       permissions: Joi.array()
         .items(Joi.string().valid(...ALL_PERMISSIONS))
         .unique(),
+      // Where an employee works; none means the default location. Ignored for admins.
+      locationIds: locationIdsSchema,
     });
 
-    const { error } = schema.validate({ email, name, role, permissions });
+    const { error } = schema.validate({ email, name, role, permissions, locationIds });
     if (error) return res.status(400).json({ message: error.message });
+    const missing = role === "EMPLOYEE" && permissions ? PermissionUtil.missingRequirement(permissions) : null;
+    if (missing) return res.status(400).json({ message: missing });
 
     try {
-      return res.status(201).json({ message: await EmployeeService.invite({ email, name, role, permissions }) });
+      return res
+        .status(201)
+        .json({ message: await EmployeeService.invite({ email, name, role, permissions, locationIds }) });
     } catch (error) {
       return ApiError.send(res, error);
     }
@@ -102,7 +109,7 @@ export default class EmployeeCtrl {
   }
 
   static async update(req: Request, res: Response) {
-    const { name, role, permissions } = req.body ?? {};
+    const { name, role, permissions, locationIds } = req.body ?? {};
 
     const schema = Joi.object({
       name: Joi.string().trim().min(1).max(100),
@@ -111,14 +118,18 @@ export default class EmployeeCtrl {
       permissions: Joi.array()
         .items(Joi.string().valid(...ALL_PERMISSIONS))
         .unique(),
-    }).or("name", "role", "permissions");
+      // The full set of locations, replacing what they had; [] means the default location only.
+      locationIds: locationIdsSchema,
+    }).or("name", "role", "permissions", "locationIds");
 
-    const { error } = schema.validate({ name, role, permissions });
+    const { error } = schema.validate({ name, role, permissions, locationIds });
     if (error) return res.status(400).json({ message: error.message });
+    const missing = permissions ? PermissionUtil.missingRequirement(permissions) : null;
+    if (missing) return res.status(400).json({ message: missing });
 
     try {
       return res.json({
-        message: await EmployeeService.update(req.user!.id, req.params.id, { name, role, permissions }),
+        message: await EmployeeService.update(req.user!.id, req.params.id, { name, role, permissions, locationIds }),
       });
     } catch (error) {
       return ApiError.send(res, error);
