@@ -3,7 +3,8 @@ import PaginationUtil, { Page } from "../utils/pagination.util";
 import { unitFields } from "./unit.repository";
 import { Prisma } from "../generated/prisma/client";
 
-export type InventoryFilter = "all" | "low" | "out";
+/** `reorder`: low or out of stock, what needs buying. */
+export type InventoryFilter = "all" | "low" | "out" | "reorder";
 export const INVENTORY_SORTS = ["urgency", "name", "quantity", "value"] as const;
 export type InventorySort = (typeof INVENTORY_SORTS)[number];
 
@@ -62,7 +63,15 @@ function conditions({ search, categoryId, filter }: { search?: string; categoryI
         ? Prisma.sql`AND ("p"."name" ILIKE ${pattern} OR "v"."name" ILIKE ${pattern} OR "v"."sku" ILIKE ${pattern})`
         : Prisma.empty
     }
-    ${filter === "low" ? Prisma.sql`AND ${IS_LOW}` : filter === "out" ? Prisma.sql`AND ${IS_OUT}` : Prisma.empty}`;
+    ${
+      filter === "low"
+        ? Prisma.sql`AND ${IS_LOW}`
+        : filter === "out"
+          ? Prisma.sql`AND ${IS_OUT}`
+          : filter === "reorder"
+            ? Prisma.sql`AND (${IS_OUT} OR ${IS_LOW})`
+            : Prisma.empty
+    }`;
 }
 
 /**

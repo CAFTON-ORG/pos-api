@@ -88,3 +88,4 @@
 {"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-11-12T23:23:32.478Z"}
 {"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-11-12T23:26:57.325Z"}
 {"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-11-13T00:01:26.879Z"}
+{"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-11-13T12:52:25.309Z"}

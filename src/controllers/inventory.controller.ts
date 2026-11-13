@@ -129,7 +129,7 @@ export default class InventoryCtrl {
     const { filter = "all", categoryId, sort, dir } = req.query;
 
     const schema = Joi.object({
-      filter: Joi.string().valid("all", "low", "out"),
+      filter: Joi.string().valid("all", "low", "out", "reorder"),
       categoryId: Joi.string(),
       sort: Joi.string()
         .valid(...INVENTORY_SORTS)

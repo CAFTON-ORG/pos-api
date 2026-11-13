@@ -370,3 +370,15 @@
 {"level":"info","message":"[sale] #1717 customer none → cmwe7odvd005gbsu279uvwsqj by admin-1","timestamp":"2026-11-13T00:01:06.679Z"}
 {"level":"info","message":"[sale] #1717 customer cmwe7odvd005gbsu279uvwsqj → none by admin-1","timestamp":"2026-11-13T00:01:06.741Z"}
 {"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-11-13T00:01:26.879Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-13T12:20:59.109Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-13T12:42:45.766Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-13T12:43:21.359Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-13T12:43:44.344Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-13T12:45:10.988Z"}
+{"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-11-13T12:45:35.755Z"}
+{"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-11-13T12:50:42.977Z"}
+{"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-11-13T12:51:43.118Z"}
+{"level":"info","message":"[sale] #1786 customer none → cmwez82pk006fpsu2u57arlbb by admin-1","timestamp":"2026-11-13T12:52:14.839Z"}
+{"level":"info","message":"[sale] #1786 customer cmwez82pk006fpsu2u57arlbb → none by admin-1","timestamp":"2026-11-13T12:52:14.867Z"}
+{"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-11-13T12:52:25.309Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-13T13:04:51.958Z"}

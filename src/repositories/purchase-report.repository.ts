@@ -259,6 +259,15 @@ export default class PurchaseReportRepo {
     return rows.map((r) => ({ period: r.period, method: r.method, amount: num(r.amount), count: num(r.count) }));
   }
 
+  /** Accepted goods value and receipts per local day or week (from Monday) in the window: the dashboard's purchasing trend. */
+  static async receivedByPeriod(s: PurchaseScope, w: PurchaseWindow, unit: PeriodUnit) {
+    const rows = await prisma.$queryRaw<{ period: string; value: Prisma.Decimal | null; count: bigint }[]>`
+      SELECT ${periodOf(Prisma.sql`"r"."confirmedAt"`, unit)} AS "period", SUM(${ACCEPTED_VALUE}) AS "value",
+             COUNT(DISTINCT "r"."id") AS "count"
+      ${receivedLines(s, w)} GROUP BY 1`;
+    return new Map(rows.map((r) => [r.period, { value: num(r.value), count: num(r.count) }]));
+  }
+
   /** Ordered and accepted value per calendar month (store time) in the window. */
   static async trend(s: PurchaseScope, w: PurchaseWindow) {
     const month = (column: Prisma.Sql) =>
