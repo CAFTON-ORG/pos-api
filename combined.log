@@ -382,3 +382,33 @@
 {"level":"info","message":"[sale] #1786 customer cmwez82pk006fpsu2u57arlbb → none by admin-1","timestamp":"2026-11-13T12:52:14.867Z"}
 {"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-11-13T12:52:25.309Z"}
 {"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-13T13:04:51.958Z"}
+{"level":"error","message":"PrismaClientKnownRequestError: \nInvalid `prisma.notification.findMany()` invocation in\nC:\\Users\\Felix Miguel\\Documents\\Cafton Project\\pos\\pos-api\\src\\repositories\\notification.repository.ts:35:27\n\n  32   ],\n  33 };\n  34 const [items, total] = await prisma.$transaction([\n→ 35   prisma.notification.findMany(\nTransaction API error: Unable to start a transaction in the given time.\n    at Jr.handleRequestError (C:\\Users\\Felix Miguel\\Documents\\Cafton Project\\pos\\pos-api\\node_modules\\@prisma\\client\\src\\runtime\\RequestHandler.ts:237:13)\n    at Jr.handleAndLogRequestError (C:\\Users\\Felix Miguel\\Documents\\Cafton Project\\pos\\pos-api\\node_modules\\@prisma\\client\\src\\runtime\\RequestHandler.ts:183:12)\n    at Jr.request (C:\\Users\\Felix Miguel\\Documents\\Cafton Project\\pos\\pos-api\\node_modules\\@prisma\\client\\src\\runtime\\RequestHandler.ts:152:12)\n    at async a (C:\\Users\\Felix Miguel\\Documents\\Cafton Project\\pos\\pos-api\\node_modules\\@prisma\\client\\src\\runtime\\getPrismaClient.ts:1014:24)","timestamp":"2026-11-13T15:42:20.623Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-15T14:28:34.638Z"}
+{"level":"info","message":"[jobs] delete-expired-sessions ok in 133ms — {\"deleted\":0}","timestamp":"2026-11-15T18:00:00.702Z"}
+{"level":"info","message":"[jobs] delete-orphaned-images ok in 48ms — {\"deleted\":0,\"failed\":0}","timestamp":"2026-11-15T18:00:00.775Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T07:48:54.890Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:07:00.605Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:08:47.208Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:09:51.854Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:12:03.595Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:12:31.658Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:15:37.762Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:16:20.064Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:17:48.237Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:18:30.838Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:19:47.161Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:23:39.491Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:24:02.696Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:25:33.109Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:27:18.438Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:28:03.052Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:28:48.356Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:30:17.056Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:31:05.164Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:37:04.717Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T14:41:54.380Z"}
+{"level":"info","message":"[jobs] disabled (JOBS_ENABLED=false)","timestamp":"2026-11-17T14:46:39.788Z"}
+{"level":"info","message":"[sale] #16 customer none → cmwkt2y5e006fu4u2m3uamc1l by admin-1","timestamp":"2026-11-17T14:46:55.037Z"}
+{"level":"info","message":"[sale] #16 customer cmwkt2y5e006fu4u2m3uamc1l → none by admin-1","timestamp":"2026-11-17T14:46:55.069Z"}
+{"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-11-17T14:47:30.314Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-17T15:00:38.718Z"}

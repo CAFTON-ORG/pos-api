@@ -9,7 +9,8 @@
     "test": "cross-env NODE_ENV=development JOBS_ENABLED=false NODE_OPTIONS=--no-experimental-strip-types mocha --require ts-node/register --require test/setup.ts --exit 'test/**/*.spec.ts'",
     "build": "tsc",
     "start": "node ./dist/src/server.js",
-    "db:seed": "ts-node --files prisma/seed.ts"
+    "db:seed": "ts-node --files prisma/seed.ts",
+    "db:seed:demo": "ts-node --files prisma/seed-demo.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1159.0",

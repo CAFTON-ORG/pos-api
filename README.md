@@ -112,6 +112,40 @@ yarn db:seed
 
 The seed also creates the units of measure, the "Main store" stock location and a starter set of categories (Beverages, Bakery, Grocery, Snacks, Household, Apparel, Hardware). It's safe to re-run: anything that already exists is left alone, including categories an admin renamed or archived.
 
+### Demo data
+
+For development, QA, screenshots and showing the app, `yarn db:seed:demo` fills a database with a working café: **Kapé Kanto**, the landing page's example store, with the same menu, prices and supplier.
+
+```plaintext
+yarn db:seed:demo             # into an empty database
+yarn db:seed:demo --reset     # wipe the database first, then seed
+yarn db:seed:demo --days 30   # a shorter history (the default is 90 days, ending today)
+```
+
+It runs the base seed first (and creates the `ADMIN_EMAIL` admin when that's set), then adds:
+
+- the store's details (VAT registered), Main store, a kiosk that opened halfway through, a commissary warehouse and an archived pop-up;
+- the staff below, 28 customers (seniors and PWDs among them) and five suppliers;
+- a café menu with sizes, the Milk / Extras / Sweetness modifiers, retail goods and supplies;
+- the history: daily sales with discounts, voids and refunds; deliveries, purchase orders, invoices, payments and returns in every status; transfers, waste and weekly counts.
+
+Everything is written through the services, with the clock set to when it happened, so stock, the moving-average cost, VAT and the reports come out exactly as they would from the app. The same command gives the same store every time (a fixed random seed), with dates counted back from today. Each sale is a real checkout, so 90 days take a few minutes.
+
+It never runs with `NODE_ENV=production`. It also refuses a database that already has demo data (add `--reset`) or a store's own products, sales or purchase orders (add `--force`: with `--reset` that deletes them). `--reset` empties every table, so don't point it at a database you want to keep.
+
+Every demo account's password is `DEMO_PASSWORD` (default `demo1234`):
+
+| Email | Who |
+| --- | --- |
+| `demo.owner@example.com` | Owner (admin): everything |
+| `demo.cashier@example.com` | Cashier at Main store: the Register and their own sales |
+| `demo.lead@example.com` | Shift lead: stock (view, adjust, count) and reports |
+| `demo.stock@example.com` | Inventory & purchasing: orders, deliveries, transfers, costs |
+| `demo.books@example.com` | Bookkeeper: supplier invoices and payments, reports |
+| `demo.kiosk@example.com` | Cashier at the Katipunan kiosk |
+| `demo.former@example.com` | Former cashier: disabled, can't sign in |
+| `demo.invited@example.com` | Invited, hasn't accepted yet |
+
 | Method | Path | Who |
 | --- | --- | --- |
 | POST | `/api/auth/login` | public |
