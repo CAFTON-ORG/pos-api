@@ -96,6 +96,24 @@ yarn build
 yarn start
 ```
 
+## Docker image (production)
+
+Production runs the `Dockerfile` (Render, Docker runtime). The image generates the Prisma client, compiles to `dist/` and keeps production dependencies only. That includes the Prisma CLI, so the host's pre-deploy command `npx prisma migrate deploy` runs inside it. Configuration comes from environment variables at runtime; nothing secret is baked in.
+
+Build it and run it against the local `docker compose` services (from the container, the host is `host.docker.internal`):
+
+```plaintext
+docker build -t pos-api .
+docker run --rm -p 10000:10000 -e DATABASE_URL=postgresql://postgres:password@host.docker.internal:5437/pos -e REDIS_HOST=host.docker.internal -e ACCESS_TOKEN_SECRET=dev -e REFRESH_TOKEN_SECRET=dev pos-api
+docker run --rm -e DATABASE_URL=... pos-api npx prisma migrate status
+```
+
+- `GET /api/health` returns `200 {"status":"ok","db":"ok","redis":"ok"}`, or `503` naming the check that failed. It needs no sign-in and isn't rate-limited; the host's health check uses it.
+- Startup fails fast: if Postgres or Redis can't be reached within 15 s, the process exits with code 1.
+- On `SIGTERM` (every deploy) it stops taking connections, lets in-flight requests finish (up to 10 s), then closes Postgres and Redis.
+- If Redis restarts, the API keeps running and reconnects on its own; `/api/health` reports `503` until it does.
+- In production (`NODE_ENV=production`) logs go to stdout only; `error.log` and `combined.log` are written in development.
+
 ## Authentication
 
 JWT auth for two roles, `ADMIN` and `EMPLOYEE`. There is no sign-up: an admin adds each employee, who gets an emailed link to set a password (or signs in with Google using that email).

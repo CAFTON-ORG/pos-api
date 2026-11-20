@@ -26,11 +26,13 @@ export async function runNightlyJobs() {
   }
 }
 
-export default function startJobs() {
+/** Schedules the nightly jobs. Returns a function that unschedules them (on shutdown). */
+export default function startJobs(): () => void {
   if (!JOBS_ENABLED) {
     logger.info("[jobs] disabled (JOBS_ENABLED=false)");
-    return;
+    return () => {};
   }
-  cron.schedule(NIGHTLY, () => void runNightlyJobs(), { timezone: JOBS_TIMEZONE });
+  const task = cron.schedule(NIGHTLY, () => void runNightlyJobs(), { timezone: JOBS_TIMEZONE });
   logger.info(`[jobs] nightly jobs scheduled — 02:00 ${JOBS_TIMEZONE}`);
+  return () => task.stop();
 }

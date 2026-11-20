@@ -10,3 +10,7 @@ node_modules
 tsconfig.test.json
 skills-lock.json
 package-lock.json
+
+# Build output and logs
+dist
+*.log
