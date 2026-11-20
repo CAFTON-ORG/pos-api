@@ -1,0 +1,38 @@
+import prisma from "../src/utils/prisma";
+import { DemoSeedRefused, STAFF, demoPassword, seedDemo } from "./seeders/demo";
+
+/**
+ * yarn db:seed:demo [--reset] [--force] [--days N]
+ *
+ * Fills a development or demo database with the demo café (see
+ * prisma/seeders/demo). Never runs with NODE_ENV=production.
+ */
+function parseArgs(argv: string[]) {
+  const flag = (name: string) => argv.includes(`--${name}`);
+  const daysArg = argv.find((a) => a.startsWith("--days"));
+  const days = daysArg?.includes("=") ? daysArg.split("=")[1] : daysArg ? argv[argv.indexOf(daysArg) + 1] : undefined;
+  return { reset: flag("reset"), force: flag("force"), days: days === undefined ? undefined : Number(days) };
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  process.stdout.write("Seeding demo data...\n");
+  try {
+    await seedDemo({ ...options, log: (line) => process.stdout.write(`${line}\n`) });
+    const accounts = Object.values(STAFF)
+      .map((s) => `  ${s.email.padEnd(28)} ${s.job}`)
+      .join("\n");
+    process.stdout.write(`\nDemo sign-ins (password: ${demoPassword()}):\n${accounts}\n`);
+  } catch (error) {
+    if (error instanceof DemoSeedRefused) {
+      process.stderr.write(`Not seeding: ${error.message}\n`);
+    } else {
+      process.stderr.write(`Demo seeding failed: ${error instanceof Error ? error.stack : error}\n`);
+    }
+    process.exitCode = 1;
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+main();

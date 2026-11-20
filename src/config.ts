@@ -28,6 +28,8 @@ export const WEB_APP_URL = (process.env.WEB_APP_URL || "http://localhost:3001").
 export const REDIS_HOST = process.env.REDIS_HOST as string;
 export const REDIS_PORT = Number(process.env.REDIS_PORT || 6379);
 export const REDIS_PASSWORD = process.env.REDIS_PASSWORD as string;
+// Only sent with a password. Render Key Value and Redis 6+ use the "default" user.
+export const REDIS_USERNAME = process.env.REDIS_USERNAME || "default";
 export const SERVICE_ACCOUNT = process.env.SERVICE_ACCOUNT as string;
 export const DATABASE_URL = process.env.DATABASE_URL as string;
 

@@ -96,6 +96,24 @@ yarn build
 yarn start
 ```
 
+## Docker image (production)
+
+Production runs the `Dockerfile` (Render, Docker runtime). The image generates the Prisma client, compiles to `dist/` and keeps production dependencies only. That includes the Prisma CLI, so the host's pre-deploy command `npx prisma migrate deploy` runs inside it. Configuration comes from environment variables at runtime; nothing secret is baked in.
+
+Build it and run it against the local `docker compose` services (from the container, the host is `host.docker.internal`):
+
+```plaintext
+docker build -t pos-api .
+docker run --rm -p 10000:10000 -e DATABASE_URL=postgresql://postgres:password@host.docker.internal:5437/pos -e REDIS_HOST=host.docker.internal -e ACCESS_TOKEN_SECRET=dev -e REFRESH_TOKEN_SECRET=dev pos-api
+docker run --rm -e DATABASE_URL=... pos-api npx prisma migrate status
+```
+
+- `GET /api/health` returns `200 {"status":"ok","db":"ok","redis":"ok"}`, or `503` naming the check that failed. It needs no sign-in and isn't rate-limited; the host's health check uses it.
+- Startup fails fast: if Postgres or Redis can't be reached within 15 s, the process exits with code 1.
+- On `SIGTERM` (every deploy) it stops taking connections, lets in-flight requests finish (up to 10 s), then closes Postgres and Redis.
+- If Redis restarts, the API keeps running and reconnects on its own; `/api/health` reports `503` until it does.
+- In production (`NODE_ENV=production`) logs go to stdout only; `error.log` and `combined.log` are written in development.
+
 ## Authentication
 
 JWT auth for two roles, `ADMIN` and `EMPLOYEE`. There is no sign-up: an admin adds each employee, who gets an emailed link to set a password (or signs in with Google using that email).
@@ -111,6 +129,40 @@ yarn db:seed
 ```
 
 The seed also creates the units of measure, the "Main store" stock location and a starter set of categories (Beverages, Bakery, Grocery, Snacks, Household, Apparel, Hardware). It's safe to re-run: anything that already exists is left alone, including categories an admin renamed or archived.
+
+### Demo data
+
+For development, QA, screenshots and showing the app, `yarn db:seed:demo` fills a database with a working café: **Kapé Kanto**, the landing page's example store, with the same menu, prices and supplier.
+
+```plaintext
+yarn db:seed:demo             # into an empty database
+yarn db:seed:demo --reset     # wipe the database first, then seed
+yarn db:seed:demo --days 30   # a shorter history (the default is 90 days, ending today)
+```
+
+It runs the base seed first (and creates the `ADMIN_EMAIL` admin when that's set), then adds:
+
+- the store's details (VAT registered), Main store, a kiosk that opened halfway through, a commissary warehouse and an archived pop-up;
+- the staff below, 28 customers (seniors and PWDs among them) and five suppliers;
+- a café menu with sizes, the Milk / Extras / Sweetness modifiers, retail goods and supplies;
+- the history: daily sales with discounts, voids and refunds; deliveries, purchase orders, invoices, payments and returns in every status; transfers, waste and weekly counts.
+
+Everything is written through the services, with the clock set to when it happened, so stock, the moving-average cost, VAT and the reports come out exactly as they would from the app. The same command gives the same store every time (a fixed random seed), with dates counted back from today. Each sale is a real checkout, so 90 days take a few minutes.
+
+It never runs with `NODE_ENV=production`. It also refuses a database that already has demo data (add `--reset`) or a store's own products, sales or purchase orders (add `--force`: with `--reset` that deletes them). `--reset` empties every table, so don't point it at a database you want to keep.
+
+Every demo account's password is `DEMO_PASSWORD` (default `demo1234`):
+
+| Email | Who |
+| --- | --- |
+| `demo.owner@example.com` | Owner (admin): everything |
+| `demo.cashier@example.com` | Cashier at Main store: the Register and their own sales |
+| `demo.lead@example.com` | Shift lead: stock (view, adjust, count) and reports |
+| `demo.stock@example.com` | Inventory & purchasing: orders, deliveries, transfers, costs |
+| `demo.books@example.com` | Bookkeeper: supplier invoices and payments, reports |
+| `demo.kiosk@example.com` | Cashier at the Katipunan kiosk |
+| `demo.former@example.com` | Former cashier: disabled, can't sign in |
+| `demo.invited@example.com` | Invited, hasn't accepted yet |
 
 | Method | Path | Who |
 | --- | --- | --- |

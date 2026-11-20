@@ -3,17 +3,17 @@ import "./utils/node-buffer-polyfill.util";
 import express from "express";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
-import prisma from "./utils/prisma";
 import router from "./routes";
+import healthRoute from "./routes/health.route";
 import { isDev, CORS_ORIGIN } from "./config";
-import setup from "./setup";
 import cors from "cors";
 import { createServer } from "http";
 import { Server } from "socket.io";
 import events from "./events";
-import startJobs from "./jobs";
 import { authLimiter, generalLimiter } from "./middleware/rate-limit.middleware";
 
+// Builds the app only. Connecting to Postgres and Redis, the nightly jobs and
+// listening happen in server.ts, so the specs can import this without any of them.
 const app = express();
 
 app.set("trust proxy", 1);
@@ -29,6 +29,9 @@ app.use(
 
 app.use(express.json());
 app.use(cookieParser());
+
+// Before the rate limits: the host's health check polls it.
+app.use("/api/health", healthRoute);
 
 if (!isDev) {
   app.use(generalLimiter);
@@ -52,18 +55,5 @@ export const io = new Server(server, {
 });
 
 events(io);
-
-// Connect to the database
-prisma
-  .$connect()
-  .then(async () => {
-    // Run setup
-    await setup();
-    // Schedule nightly maintenance jobs (expired session cleanup)
-    startJobs();
-  })
-  .catch((err: unknown) => {
-    console.log(err);
-  });
 
 export default server;

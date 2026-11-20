@@ -5,7 +5,7 @@ Backend for one business's point-of-sale web app (Express + Prisma/Postgres + Re
 ## Language
 
 **User**:
-A staff account — someone who can sign in to the POS. Every User is created by an Admin (or by the seed script, for the first Admin); there is no self-registration. Email is always stored lowercase. Users are never hard-deleted, because sales and other records point at them; they are disabled instead.
+A staff account — someone who can sign in to the POS. Every User is created by an Admin (or by the seed script, for the first Admin); there is no self-registration. (The demo seed, `yarn db:seed:demo`, adds a made-up café's staff for development and demos: never in production.) Email is always stored lowercase. Users are never hard-deleted, because sales and other records point at them; they are disabled instead.
 
 **Role**:
 `ADMIN` (the store owner/manager: manages employees and everything else) or `EMPLOYEE` (register staff). Stored on the User and carried in the access token. Enforced by `requireRole` on routes and by row-level checks in services.
