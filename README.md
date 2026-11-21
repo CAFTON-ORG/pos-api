@@ -113,6 +113,7 @@ docker run --rm -e DATABASE_URL=... pos-api npx prisma migrate status
 - On `SIGTERM` (every deploy) it stops taking connections, lets in-flight requests finish (up to 10 s), then closes Postgres and Redis.
 - If Redis restarts, the API keeps running and reconnects on its own; `/api/health` reports `503` until it does.
 - In production (`NODE_ENV=production`) logs go to stdout only; `error.log` and `combined.log` are written in development.
+- Rate limits apply in production only (`src/middleware/rate-limit.middleware.ts`). The general limit (1000 requests / 15 min) is **per signed-in user**: keyed by the verified access token, or the refresh cookie on `/api/auth/*`, and by IP only before sign-in. It isn't per IP because every browser call arrives through pos-web's proxy, so `req.ip` can be pos-web's address for all stores. Sign-in and forgot-password also have a strict limit (10 / 15 min) keyed by IP + email.
 
 ## Authentication
 

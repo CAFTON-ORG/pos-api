@@ -1,12 +1,53 @@
+import type { Request } from "express";
 import rateLimit from "express-rate-limit";
+import JwtUtil from "../utils/jwt.util";
+import CookieUtil from "../utils/cookie.util";
 
-// Every register in a store usually shares one public IP, so the general
-// limit has to cover a whole store's traffic, not one person's.
+/**
+ * Who a request counts against for the general limit: the signed-in user when
+ * it carries a valid access token (or, on /api/auth/*, a valid refresh-token
+ * cookie), otherwise the client IP.
+ *
+ * Not by IP alone, because every browser call reaches the API through
+ * pos-web's server-side proxy. When pos-web calls the API's public URL,
+ * `req.ip` is pos-web's address for every store, so an IP key would be one
+ * bucket shared by all of them. Tokens are verified, not just decoded, so a
+ * client can't mint a fresh bucket per request with made-up user ids. A token
+ * that fails verification (expired, forged) falls back to the IP.
+ */
+export function generalLimitKey(req: Request): string {
+  const authorization = req.headers.authorization;
+  const accessToken = authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
+  if (accessToken) {
+    try {
+      return `user:${JwtUtil.verifyAccessToken(accessToken).userId}`;
+    } catch {
+      // Expired or invalid: counted by IP below.
+    }
+  }
+
+  // /api/auth/refresh and /api/auth/logout carry no access token, only the
+  // refresh cookie (scoped to /api/auth, see cookie.util.ts).
+  const refreshToken = CookieUtil.readRefreshTokenCookie(req.cookies);
+  if (refreshToken) {
+    try {
+      return `user:${JwtUtil.verifyRefreshToken(refreshToken).userId}`;
+    } catch {
+      // Expired or invalid: counted by IP below.
+    }
+  }
+
+  return `ip:${req.ip}`;
+}
+
+// Per signed-in user (see generalLimitKey), so one busy register can't use up
+// another store's allowance. Requests before sign-in are still counted by IP.
 export const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 1000,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: generalLimitKey,
 });
 
 // Strict limit where guessing is possible (passwords, OTPs). Keyed by IP +
