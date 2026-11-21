@@ -9,6 +9,7 @@ test
 state
 .git
 .gitignore
+.github
 .agents
 .claude
 .windsurf

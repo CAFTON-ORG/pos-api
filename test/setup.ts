@@ -18,3 +18,21 @@ if (testDatabaseUrl) {
 
 // Specs import jsonwebtoken directly, before anything in src gets the chance.
 import "../src/utils/node-buffer-polyfill.util";
+
+// src/app.ts exports the http.Server (Socket.IO is attached to it), not the
+// Express function. Given a server that isn't listening, supertest calls
+// listen(0) on it for each request and closes it when that request ends, so
+// specs that send requests in parallel (Promise.all) close it under each other:
+// ECONNRESET, seen on Linux/CI. Listening once for the whole run makes
+// supertest reuse its address instead. Imported here, not at the top, so the
+// environment above is set before config.ts loads.
+export const mochaHooks = {
+  async beforeAll() {
+    const { default: server } = await import("../src/app");
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  },
+  async afterAll() {
+    const { io } = await import("../src/app");
+    await new Promise<void>((resolve) => io.close(() => resolve()));
+  },
+};
