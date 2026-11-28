@@ -1,4 +1,6 @@
-import UserRepo, { type EmployeeSort } from "../repositories/user.repository";
+import UserRepo from "../repositories/user.repository";
+import MembershipRepo, { type EmployeeSort } from "../repositories/membership.repository";
+import BusinessRepo from "../repositories/business.repository";
 import AuthService from "./auth.service";
 import RedisUtil from "../utils/redis.util";
 import RedisKeys, { INVITE_TTL_SECONDS } from "../utils/redis-keys.util";
@@ -7,42 +9,59 @@ import EmailTemplates from "../utils/email-templates.util";
 import { sendEmail } from "../utils/mailer";
 import ApiError from "../utils/api-error.util";
 import logger from "../utils/logger";
+import TenantContext from "../utils/tenant-context";
 import { isDev, WEB_APP_URL } from "../config";
 import PermissionUtil from "../utils/permission.util";
 import LocationService from "./location.service";
-import StockLocationRepo from "../repositories/stock-location.repository";
-import type { Permission, Role, User, UserStatus } from "../generated/prisma/client";
+import type { MembershipStatus, Permission, Role } from "../generated/prisma/client";
 
 const NOT_FOUND = "Employee not found.";
 
+/** Who is acting on the employee screens: their account and role in the business. */
+export type Actor = { id: string; membershipRole: string | null };
+
+type Membership = NonNullable<Awaited<ReturnType<typeof MembershipRepo.find>>>;
+
+/**
+ * The people of the current business (see TenantContext): its members, each
+ * with a role, status, permissions and locations here and nowhere else
+ * (pos-api#59). An account can belong to many businesses.
+ */
 export default class EmployeeService {
+  private static business() {
+    return TenantContext.businessId();
+  }
+
   static async list(params: {
     page: number;
     pageSize: number;
     search?: string;
     role?: Role;
-    status?: UserStatus;
+    status?: MembershipStatus;
     sort?: EmployeeSort;
     dir?: "asc" | "desc";
   }) {
-    const { items, total } = await UserRepo.listPaginated(params);
+    const { items, total } = await MembershipRepo.listMembers({ businessId: this.business(), ...params });
     return { items, total, page: params.page, pageSize: params.pageSize };
   }
 
-  /** `{ INVITED, ACTIVE, DISABLED }` for the same search and role as the list, for the status filter. */
+  /** `{ INVITED, ACTIVE, DISABLED, REMOVED }` for the same search and role as the list, for the status filter. */
   static async counts(params: { search?: string; role?: Role }) {
-    return UserRepo.countByStatus(params);
+    return MembershipRepo.countByStatus({ businessId: this.business(), ...params });
   }
 
   static async get(id: string) {
-    const user = await UserRepo.findPublicById(id);
-    if (!user) throw new ApiError(404, NOT_FOUND);
-    return user;
+    const member = await MembershipRepo.findMember(this.business(), id);
+    if (!member) throw new ApiError(404, NOT_FOUND);
+    return member;
   }
 
   /**
-   * Creates an INVITED account and emails them a set-password link.
-   * `permissions` only means something for an employee; admins have everything.
+   * Invites someone by email. A new email gets an account (no password yet)
+   * and a set-password link; an existing account gets a "join this business"
+   * email and accepts from their invitations once signed in. Someone who left
+   * or was removed can be invited again. `permissions` only means something
+   * for an employee; admins have everything.
    */
   static async invite(input: {
     email: string;
@@ -51,40 +70,48 @@ export default class EmployeeService {
     permissions?: Permission[];
     locationIds?: string[];
   }) {
+    const businessId = this.business();
     const email = AuthService.normalizeEmail(input.email);
-    if (await UserRepo.findByEmail(email)) throw new ApiError(409, "An account with that email already exists.");
     const locationIds =
-      input.role === "EMPLOYEE" && input.locationIds?.length ? await LocationService.assertAssignable(input.locationIds) : [];
-
-    const user = await UserRepo.create({
-      email,
-      name: input.name.trim(),
+      input.role === "EMPLOYEE" && input.locationIds?.length
+        ? await LocationService.assertAssignable(input.locationIds)
+        : [];
+    const access = {
       role: input.role,
-      status: "INVITED",
-      permissions: input.role === "EMPLOYEE" ? (input.permissions ?? []) : [],
-    });
-    if (locationIds.length > 0) await StockLocationRepo.setAssigned(user.id, locationIds);
-    const inviteSent = await this.sendInvite(user);
+      status: "INVITED" as const,
+      permissions: input.role === "EMPLOYEE" ? input.permissions ?? [] : [],
+    };
 
-    return { user: await UserRepo.findPublicById(user.id), inviteSent };
+    let user = await UserRepo.findByEmail(email);
+    let membership = user ? await MembershipRepo.find(user.id, businessId) : null;
+    if (membership && membership.status !== "REMOVED") {
+      throw new ApiError(409, "That person is already part of this business.");
+    }
+    if (!user) user = await UserRepo.create({ email, name: input.name.trim() });
+    const membershipId = membership
+      ? (await MembershipRepo.update(membership.id, access)).id
+      : (await MembershipRepo.create({ userId: user.id, businessId, ...access })).id;
+    await MembershipRepo.setLocations(membershipId, locationIds);
+    membership = (await MembershipRepo.findById(membershipId))!;
+
+    const inviteSent = await this.sendInvite(membership);
+    return { user: await MembershipRepo.findMember(businessId, user.id), inviteSent };
   }
 
   static async resendInvite(id: string) {
-    const user = await UserRepo.findById(id);
-    if (!user) throw new ApiError(404, NOT_FOUND);
-    if (user.status !== "INVITED") throw new ApiError(400, "This employee has already activated their account.");
-
-    return { inviteSent: await this.sendInvite(user) };
+    const membership = await this.membership(id);
+    if (membership.status !== "INVITED") throw new ApiError(400, "This employee has already joined.");
+    return { inviteSent: await this.sendInvite(membership) };
   }
 
   static async update(
-    actingAdminId: string,
+    actor: Actor,
     id: string,
     input: { name?: string; role?: Role; permissions?: Permission[]; locationIds?: string[] },
   ) {
-    const user = await UserRepo.findById(id);
-    if (!user) throw new ApiError(404, NOT_FOUND);
-    const role = input.role ?? user.role;
+    const membership = await this.membership(id);
+    this.assertCanManage(actor, membership);
+    const role = input.role ?? (membership.role === "EMPLOYEE" ? "EMPLOYEE" : "ADMIN");
     // Admins work everywhere and have no assigned locations; becoming one clears them.
     const locationIds =
       role === "ADMIN"
@@ -93,75 +120,114 @@ export default class EmployeeService {
           : undefined
         : input.locationIds && (await LocationService.assertAssignable(input.locationIds));
 
-    const roleChanged = input.role !== undefined && input.role !== user.role;
-    if (roleChanged && user.role === "ADMIN") {
-      if (actingAdminId === id) throw new ApiError(400, "You can't change your own role.");
-      await this.assertNotLastActiveAdmin(user);
-    }
-
+    const roleChanged = input.role !== undefined && input.role !== membership.role;
+    if (roleChanged && actor.id === id) throw new ApiError(400, "You can't change your own role.");
     const permissionsChanged =
-      input.permissions !== undefined && !PermissionUtil.sameSet(input.permissions, user.permissions);
+      input.permissions !== undefined && !PermissionUtil.sameSet(input.permissions, membership.permissions);
 
-    await UserRepo.update(id, { name: input.name?.trim(), role: input.role, permissions: input.permissions });
-    if (locationIds !== undefined) await StockLocationRepo.setAssigned(id, locationIds);
-    // Old access tokens still carry the old role and permissions; make them sign in again.
-    if (roleChanged || permissionsChanged) await AuthService.revokeAll(id);
+    // A name belongs to the account: an admin can fix it only before the person has signed in.
+    const name = input.name?.trim();
+    if (name !== undefined && name !== membership.user.name) {
+      if (membership.user.auths.length > 0) throw new ApiError(400, "They manage their own name in their account.");
+      await UserRepo.update(membership.userId, { name });
+    }
+    await MembershipRepo.update(membership.id, { role: input.role, permissions: input.permissions });
+    if (locationIds !== undefined) await MembershipRepo.setLocations(membership.id, locationIds);
+    // Old access tokens still carry the old role and permissions; make them sign in here again.
+    if (roleChanged || permissionsChanged) await AuthService.revokeMembership(membership);
 
-    return UserRepo.findPublicById(id);
+    return MembershipRepo.findMember(membership.businessId, id);
   }
 
-  static async disable(actingAdminId: string, id: string) {
-    if (actingAdminId === id) throw new ApiError(400, "You can't disable your own account.");
-
-    const user = await UserRepo.findById(id);
-    if (!user) throw new ApiError(404, NOT_FOUND);
-    if (user.status === "DISABLED") return UserRepo.findPublicById(id);
-    await this.assertNotLastActiveAdmin(user);
-
-    await UserRepo.update(id, { status: "DISABLED" });
-    await AuthService.revokeAll(id);
-
-    return UserRepo.findPublicById(id);
+  /** Blocks them in this business only; they keep working in their others. */
+  static async disable(actor: Actor, id: string) {
+    if (actor.id === id) throw new ApiError(400, "You can't disable your own account.");
+    const membership = await this.membership(id);
+    this.assertCanManage(actor, membership);
+    if (membership.status !== "DISABLED") {
+      await MembershipRepo.update(membership.id, { status: "DISABLED" });
+      await AuthService.revokeMembership(membership);
+    }
+    return MembershipRepo.findMember(membership.businessId, id);
   }
 
-  static async enable(id: string) {
-    const user = await UserRepo.findById(id);
-    if (!user) throw new ApiError(404, NOT_FOUND);
-    if (user.status !== "DISABLED") return UserRepo.findPublicById(id);
-
-    // Someone disabled before they ever set a password or used Google goes
-    // back to INVITED, not ACTIVE — they still have no way to sign in.
-    await UserRepo.update(id, { status: user.auths.length > 0 ? "ACTIVE" : "INVITED" });
-    return UserRepo.findPublicById(id);
-  }
-
-  static async forceSignOut(id: string) {
-    const user = await UserRepo.findById(id);
-    if (!user) throw new ApiError(404, NOT_FOUND);
-    await AuthService.revokeAll(id);
-  }
-
-  private static async assertNotLastActiveAdmin(user: User) {
-    if (user.role !== "ADMIN" || user.status !== "ACTIVE") return;
-    if ((await UserRepo.countActiveAdmins()) <= 1) throw new ApiError(400, "Keep at least one active admin.");
+  static async enable(actor: Actor, id: string) {
+    const membership = await this.membership(id);
+    this.assertCanManage(actor, membership);
+    if (membership.status === "DISABLED") {
+      // Someone disabled before they ever set a password or used Google goes
+      // back to INVITED, not ACTIVE — they still have no way to sign in.
+      await MembershipRepo.update(membership.id, {
+        status: membership.user.auths.length > 0 ? "ACTIVE" : "INVITED",
+      });
+    }
+    return MembershipRepo.findMember(membership.businessId, id);
   }
 
   /**
-   * Issues a new invite token (only its hash is stored) and emails the link.
-   * Returns false instead of throwing when the email can't be sent, so the
-   * account still exists and the admin can resend.
+   * Takes them out of the business. Their sales and other records keep their
+   * name; they show as a former member and can be invited again.
    */
-  private static async sendInvite(user: User): Promise<boolean> {
-    const token = TokenUtil.generateInviteToken();
-    await RedisUtil.useConnection().set(RedisKeys.invite(TokenUtil.hash(token)), user.id, { EX: INVITE_TTL_SECONDS });
+  static async remove(actor: Actor, id: string) {
+    if (actor.id === id) throw new ApiError(400, "To leave the business, use Leave business in Settings.");
+    const membership = await this.membership(id);
+    this.assertCanManage(actor, membership);
+    await MembershipRepo.update(membership.id, { status: "REMOVED" });
+    await MembershipRepo.setLocations(membership.id, []);
+    await AuthService.revokeMembership(membership);
+    return MembershipRepo.findMember(membership.businessId, id);
+  }
 
-    const link = `${WEB_APP_URL}/accept-invite?token=${token}`;
-    try {
-      await sendEmail({
-        to: user.email,
-        subject: "Set up your Cafton POS account",
-        html: EmailTemplates.employeeInvite(user.name, link, INVITE_TTL_SECONDS / 3600),
+  static async forceSignOut(actor: Actor, id: string) {
+    const membership = await this.membership(id);
+    this.assertCanManage(actor, membership);
+    await AuthService.revokeMembership(membership);
+  }
+
+  private static async membership(userId: string): Promise<Membership> {
+    const membership = await MembershipRepo.find(userId, this.business());
+    if (!membership || membership.status === "REMOVED") throw new ApiError(404, NOT_FOUND);
+    return membership;
+  }
+
+  /** Nobody changes the owner here (see transfer ownership); only the owner changes an admin. */
+  private static assertCanManage(actor: Actor, target: Membership) {
+    if (target.role === "OWNER") {
+      throw new ApiError(403, "The owner can't be changed here. They can hand the business over in Settings.");
+    }
+    if (target.role === "ADMIN" && actor.membershipRole !== "OWNER" && actor.id !== target.userId) {
+      throw new ApiError(403, "Only the owner can change an admin.");
+    }
+  }
+
+  /**
+   * Emails the invite. An account that can't sign in yet gets a set-password
+   * link (a token, only its hash stored, naming the membership); one that can
+   * gets a "join this business" email pointing at their invitations. Returns
+   * false instead of throwing when the email can't be sent, so the admin can
+   * resend.
+   */
+  private static async sendInvite(membership: Membership): Promise<boolean> {
+    const { user } = membership;
+    let subject: string;
+    let html: string;
+    let link: string;
+    if (user.auths.length === 0) {
+      const token = TokenUtil.generateInviteToken();
+      await RedisUtil.useConnection().set(RedisKeys.invite(TokenUtil.hash(token)), membership.id, {
+        EX: INVITE_TTL_SECONDS,
       });
+      link = `${WEB_APP_URL}/accept-invite?token=${token}`;
+      subject = `Set up your Cafton POS account for ${membership.business.name}`;
+      html = EmailTemplates.employeeInvite(user.name, membership.business.name, link, INVITE_TTL_SECONDS / 3600);
+    } else {
+      const business = await BusinessRepo.findById(membership.businessId);
+      link = `${WEB_APP_URL}/businesses`;
+      subject = `Join ${business?.name ?? "a business"} on Cafton POS`;
+      html = EmailTemplates.joinBusiness(user.name, business?.name ?? "A business", link);
+    }
+    try {
+      await sendEmail({ to: user.email, subject, html });
       return true;
     } catch (error) {
       logger.error(`[invite] could not email ${user.email}: ${(error as Error).message}`);

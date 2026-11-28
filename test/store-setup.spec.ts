@@ -4,15 +4,15 @@ import { describe, it, before, after, afterEach } from "mocha";
 import app from "../src/app";
 import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
-import { hasTestDatabase, resetDatabase } from "./db";
+import { hasTestDatabase, resetDatabase, TEST_TENANT } from "./db";
 
 // The store's setup (VAT, stock below zero) lives in the database and takes
 // effect from the next sale or stock change, without touching earlier sales.
 describe("Store setup", function () {
   const originalUseConnection = RedisUtil.useConnection;
-  const admin = `Bearer ${JwtUtil.signAccessToken({ userId: "admin-1", role: "ADMIN", permissions: [] })}`;
-  const cashier = `Bearer ${JwtUtil.signAccessToken({ userId: "emp-1", role: "EMPLOYEE", permissions: [] })}`;
-  const stocker = `Bearer ${JwtUtil.signAccessToken({
+  const admin = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "admin-1", role: "ADMIN", permissions: [] })}`;
+  const cashier = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "emp-1", role: "EMPLOYEE", permissions: [] })}`;
+  const stocker = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT,
     userId: "emp-1",
     role: "EMPLOYEE",
     permissions: ["INVENTORY_VIEW", "INVENTORY_ADJUST"],

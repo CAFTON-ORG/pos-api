@@ -1,4 +1,5 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
 import PaginationUtil from "../utils/pagination.util";
 import { unitFields } from "./unit.repository";
 import { Prisma, type CatalogStatus } from "../generated/prisma/client";
@@ -117,7 +118,7 @@ export default class ProductRepo {
   }) {
     const pattern = search && `%${PaginationUtil.escapeLike(search)}%`;
     const where = Prisma.sql`
-      WHERE "p"."status" = ${status}::"CatalogStatus"
+      WHERE "p"."businessId" = ${TenantContext.businessId()} AND "p"."status" = ${status}::"CatalogStatus"
       ${categoryId ? Prisma.sql`AND "p"."categoryId" = ${categoryId}` : Prisma.empty}
       ${
         pattern

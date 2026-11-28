@@ -12,11 +12,23 @@ export default class RedisKeys {
     return `otp:reset:attempts:${email}`;
   }
 
+  /** A sign-up code for an email (pos-api#57). */
+  static signUpOtp(email: string): string {
+    return `otp:signup:${email}`;
+  }
+
+  static signUpOtpAttempts(email: string): string {
+    return `otp:signup:attempts:${email}`;
+  }
+
   static resetPasswordVerificationToken(token: string): string {
     return `verify:reset:${token}`;
   }
 
-  /** Keyed by the SHA-256 of the invite token — the raw token is only in the email. */
+  /**
+   * Keyed by the SHA-256 of the invite token — the raw token is only in the
+   * email. Holds the id of the membership it invites to.
+   */
   static invite(tokenHash: string): string {
     return `invite:${tokenHash}`;
   }
@@ -24,5 +36,15 @@ export default class RedisKeys {
   /** Access tokens for this user issued before the stored time (ms) are rejected. */
   static revokedBefore(userId: string): string {
     return `auth:revoked-before:${userId}`;
+  }
+
+  /** The same for one membership: its role, permissions or status changed, or it was removed (pos-api#59). */
+  static membershipRevokedBefore(membershipId: string): string {
+    return `auth:revoked-before:membership:${membershipId}`;
+  }
+
+  /** The same for everyone working in a business: it was deleted (pos-api#58). */
+  static businessRevokedBefore(businessId: string): string {
+    return `auth:revoked-before:business:${businessId}`;
   }
 }

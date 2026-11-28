@@ -9,6 +9,7 @@ import type { Request } from "express";
 import { generalLimitKey } from "../src/middleware/rate-limit.middleware";
 import JwtUtil from "../src/utils/jwt.util";
 import { ACCESS_TOKEN_SECRET } from "../src/config";
+import { TEST_TENANT } from "./db";
 
 // Everything reaches the API through pos-web's proxy, so in production every
 // request can share one IP. The general limit must still separate users.
@@ -21,7 +22,7 @@ describe("general rate limit key", () => {
     }) as unknown as Request;
 
   it("uses the user id from a valid access token", () => {
-    const token = JwtUtil.signAccessToken({
+    const token = JwtUtil.signAccessToken({ ...TEST_TENANT,
       userId: "user-a",
       role: "EMPLOYEE",
     });
@@ -82,8 +83,8 @@ describe("general rate limit key", () => {
     );
     app.get("/ping", (_req, res) => res.json({ ok: true }));
 
-    const alice = `Bearer ${JwtUtil.signAccessToken({ userId: "alice", role: "EMPLOYEE" })}`;
-    const bob = `Bearer ${JwtUtil.signAccessToken({ userId: "bob", role: "EMPLOYEE" })}`;
+    const alice = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "alice", role: "EMPLOYEE" })}`;
+    const bob = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "bob", role: "EMPLOYEE" })}`;
 
     expect((await request(app).get("/ping").set("Authorization", alice)).status).to.equal(200);
     expect((await request(app).get("/ping").set("Authorization", alice)).status).to.equal(200);

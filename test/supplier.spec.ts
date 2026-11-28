@@ -4,7 +4,7 @@ import { describe, it, before, beforeEach, after } from "mocha";
 import app from "../src/app";
 import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
-import { hasTestDatabase, resetCatalog, resetDatabase } from "./db";
+import { hasTestDatabase, resetCatalog, resetDatabase, TEST_TENANT } from "./db";
 import type { Permission, Role } from "../src/generated/prisma/client";
 
 describe("Suppliers", () => {
@@ -19,7 +19,7 @@ describe("Suppliers", () => {
   });
 
   const bearer = (role: Role, permissions: Permission[] = []) =>
-    `Bearer ${JwtUtil.signAccessToken({ userId: role === "ADMIN" ? "admin-1" : "emp-1", role, permissions })}`;
+    `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: role === "ADMIN" ? "admin-1" : "emp-1", role, permissions })}`;
   const admin = () => bearer("ADMIN");
   const viewer = () => bearer("EMPLOYEE", ["PURCHASING_VIEW"]);
   const buyer = () => bearer("EMPLOYEE", ["PURCHASING_VIEW", "PURCHASING_MANAGE"]);

@@ -8,7 +8,7 @@ import StorageUtil from "../src/utils/storage.util";
 import JwtUtil from "../src/utils/jwt.util";
 import PaginationUtil, { MAX_PAGE_SIZE } from "../src/utils/pagination.util";
 import { deleteOrphanedImages } from "../src/jobs/image-cleanup.job";
-import { hasTestDatabase, resetDatabase } from "./db";
+import { hasTestDatabase, resetDatabase, TEST_TENANT } from "./db";
 
 describe("Pagination", () => {
   describe("PaginationUtil", () => {
@@ -27,7 +27,7 @@ describe("Pagination", () => {
 
   describe("with a database", function () {
     const originalUseConnection = RedisUtil.useConnection;
-    const admin = `Bearer ${JwtUtil.signAccessToken({ userId: "admin-1", role: "ADMIN", permissions: [] })}`;
+    const admin = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "admin-1", role: "ADMIN", permissions: [] })}`;
     const get = (path: string) => request(app).get(path).set("Authorization", admin);
 
     before(async function () {

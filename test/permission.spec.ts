@@ -11,6 +11,8 @@ import validSession from "../src/middleware/valid-session.middleware";
 import requirePermission from "../src/middleware/require-permission.middleware";
 import { ACCESS_TOKEN_SECRET } from "../src/config";
 import type { Permission, Role } from "../src/generated/prisma/client";
+import TenantContext from "../src/utils/tenant-context";
+import { TEST_TENANT } from "./db";
 
 // No route uses requirePermission yet, so these mount it on a small app of
 // their own. Like auth.spec.ts, nothing here touches Postgres.
@@ -26,9 +28,10 @@ describe("Permissions", () => {
   });
 
   const bearer = (role: Role, permissions: Permission[] = []) =>
-    `Bearer ${JwtUtil.signAccessToken({ userId: "user-1", role, permissions })}`;
+    `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "user-1", role, permissions })}`;
 
   const guarded = express();
+  guarded.use(TenantContext.middleware);
   guarded.get("/restock", validSession, requirePermission("INVENTORY_RESTOCK"), (_, res) => res.json({ ok: true }));
   guarded.get("/restock-costed", validSession, requirePermission("INVENTORY_RESTOCK", "COST_VIEW"), (_, res) =>
     res.json({ ok: true }),
@@ -58,7 +61,7 @@ describe("Permissions", () => {
     });
 
     it("treats a token from before permissions existed as having none", async () => {
-      const old = jwt.sign({ userId: "user-1", role: "EMPLOYEE", issuedAtMs: Date.now() }, ACCESS_TOKEN_SECRET);
+      const old = jwt.sign({ ...TEST_TENANT, userId: "user-1", role: "EMPLOYEE", issuedAtMs: Date.now() }, ACCESS_TOKEN_SECRET);
       const res = await request(guarded).get("/restock").set("Authorization", `Bearer ${old}`);
       expect(res.status).to.equal(403);
     });
@@ -141,7 +144,7 @@ describe("Permissions", () => {
     });
 
     it("puts the granted permissions in the access token", () => {
-      const token = JwtUtil.signAccessToken({ userId: "u", role: "EMPLOYEE", permissions: ["INVENTORY_VIEW"] });
+      const token = JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "u", role: "EMPLOYEE", permissions: ["INVENTORY_VIEW"] });
       expect(JwtUtil.verifyAccessToken(token).permissions).to.deep.equal(["INVENTORY_VIEW"]);
     });
   });

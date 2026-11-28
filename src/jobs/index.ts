@@ -3,6 +3,7 @@ import { JOBS_ENABLED, JOBS_TIMEZONE } from "../config";
 import logger from "../utils/logger";
 import { deleteExpiredSessions } from "./session-cleanup.job";
 import { deleteOrphanedImages } from "./image-cleanup.job";
+import { reportBusinessesToPurge } from "./business-purge.job";
 
 // 02:00 every day, in JOBS_TIMEZONE.
 const NIGHTLY = "0 2 * * *";
@@ -10,6 +11,7 @@ const NIGHTLY = "0 2 * * *";
 const NIGHTLY_JOBS: Record<string, () => Promise<unknown>> = {
   "delete-expired-sessions": deleteExpiredSessions,
   "delete-orphaned-images": deleteOrphanedImages,
+  "report-businesses-to-purge": reportBusinessesToPurge,
 };
 
 /** Runs every nightly job once, in order, isolating failures. Exported so it

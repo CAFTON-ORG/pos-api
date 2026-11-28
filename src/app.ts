@@ -10,7 +10,8 @@ import cors from "cors";
 import { createServer } from "http";
 import { Server } from "socket.io";
 import events from "./events";
-import { authLimiter, generalLimiter } from "./middleware/rate-limit.middleware";
+import { authLimiter, businessReportLimiter, generalLimiter } from "./middleware/rate-limit.middleware";
+import TenantContext from "./utils/tenant-context";
 
 // Builds the app only. Connecting to Postgres and Redis, the nightly jobs and
 // listening happen in server.ts, so the specs can import this without any of them.
@@ -29,13 +30,17 @@ app.use(
 
 app.use(express.json());
 app.use(cookieParser());
+// Every request gets its own business context, filled in by validSession. After
+// the body parsers: their stream callbacks would otherwise lose it.
+app.use(TenantContext.middleware);
 
 // Before the rate limits: the host's health check polls it.
 app.use("/api/health", healthRoute);
 
 if (!isDev) {
   app.use(generalLimiter);
-  app.use(["/api/auth/login", "/api/auth/forgot-password"], authLimiter);
+  app.use(["/api/auth/login", "/api/auth/forgot-password", "/api/auth/sign-up"], authLimiter);
+  app.use(["/api/reports", "/api/analytics", "/api/sales/export"], businessReportLimiter);
 }
 
 // Set up security headers

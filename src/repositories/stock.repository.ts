@@ -1,4 +1,5 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
 import { Prisma, type StockMovementType, type StockReasonCode } from "../generated/prisma/client";
 import NotificationService from "../services/notification.service";
 
@@ -31,7 +32,7 @@ export default class StockRepo {
     await this.ensureLevel(db, variantId, locationId);
     const [row] = await db.$queryRaw<{ quantity: string }[]>`
       SELECT "quantity"::text AS "quantity" FROM "StockLevel"
-      WHERE "variantId" = ${variantId} AND "locationId" = ${locationId}
+      WHERE "variantId" = ${variantId} AND "locationId" = ${locationId} AND "businessId" = ${TenantContext.businessId()}
       FOR UPDATE`;
     return new Prisma.Decimal(row.quantity);
   }

@@ -1,4 +1,5 @@
 import prisma from "../../../src/utils/prisma";
+import TenantContext from "../../../src/utils/tenant-context";
 import SupplierService from "../../../src/services/supplier.service";
 import PurchaseOrderService from "../../../src/services/purchase-order.service";
 import GoodsReceiptService from "../../../src/services/goods-receipt.service";
@@ -853,7 +854,10 @@ export class Purchasing {
   private async landingPageOrder() {
     const max = await prisma.purchaseOrder.aggregate({ _max: { number: true } });
     if ((max._max.number ?? 0) < 41) {
-      await prisma.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"PurchaseOrder"', 'number'), 41)`);
+      await prisma.businessCounter.update({
+        where: { businessId_kind: { businessId: TenantContext.businessId(), kind: "PURCHASE_ORDER" } },
+        data: { next: 42 },
+      });
     }
     const order = await this.placeOrder(
       "kusina",

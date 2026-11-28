@@ -6,7 +6,9 @@ import AuthService from "../src/services/auth.service";
 import SalesReportService from "../src/services/sales-report.service";
 import { DemoSeedRefused, STAFF, demoPassword, seedDemo } from "../prisma/seeders/demo";
 import { wipeDatabase } from "../prisma/seeders/demo/guard";
-import { hasTestDatabase } from "./db";
+import TenantContext from "../src/utils/tenant-context";
+import BusinessRepo from "../src/repositories/business.repository";
+import { hasTestDatabase, TEST_BUSINESS_ID } from "./db";
 
 // The demo seed (`yarn db:seed:demo`, #45) on a short history: what it writes
 // has to hold together the way the app's own data does.
@@ -19,10 +21,13 @@ describe("Demo seed", function () {
     RedisUtil.useConnection = (() => ({ get: async () => null, set: async () => "OK" })) as any;
     await wipeDatabase();
     await seedDemo({ days: 7 });
+    // The demo is its own business: the checks below look inside it.
+    TenantContext.useFallback(await BusinessRepo.firstId());
   });
 
   after(async function () {
     RedisUtil.useConnection = originalUseConnection;
+    TenantContext.useFallback(TEST_BUSINESS_ID);
     // Leave a fresh database: the store profile it set up (VAT on) isn't cleared by the other specs' resets.
     if (hasTestDatabase()) await wipeDatabase();
   });
@@ -67,17 +72,40 @@ describe("Demo seed", function () {
     expect(_max.createdAt!.getTime()).to.be.at.most(Date.now());
   });
 
-  it("lets the active demo accounts sign in, and not the disabled or invited ones", async () => {
+  it("signs the demo staff into the café; the one who left has no business, the invited one no password", async () => {
     for (const staff of Object.values(STAFF)) {
       const attempt = AuthService.login(staff.email, demoPassword(), {});
-      if (staff.email === STAFF.former.email || staff.email === STAFF.invited.email) {
+      if (staff.email === STAFF.invited.email) {
         const error = await attempt.then(() => null, (e) => e);
-        expect(error, staff.email).to.have.property("status").that.is.oneOf([401, 403]);
-      } else {
-        const result = await attempt;
-        expect(result.user.email).to.equal(staff.email);
+        expect(error, staff.email).to.have.property("status", 401);
+        continue;
       }
+      const result = await attempt;
+      expect(result.user.email).to.equal(staff.email);
+      // Disabled in the café: their account still signs in, but not into it.
+      if (staff.email === STAFF.former.email) expect(result.user.business, staff.email).to.equal(null);
+      else expect(result.user.business?.name, staff.email).to.equal("Kapé Kanto");
     }
+  });
+
+  it("seeds a second demo business alongside, where the demo owner is a cashier", async () => {
+    await seedDemo({ business: "Second Café", days: 1 });
+    const memberships = await prisma.membership.findMany({
+      where: { user: { email: STAFF.owner.email } },
+      include: { business: { select: { name: true } } },
+    });
+    const roles = Object.fromEntries(memberships.map((m) => [m.business.name, m.role]));
+    expect(roles).to.deep.equal({ "Kapé Kanto": "OWNER", "Second Café": "EMPLOYEE" });
+    const second = await prisma.business.findUniqueOrThrow({ where: { slug: "second-cafe" } });
+    const owner = await prisma.membership.findFirstOrThrow({ where: { businessId: second.id, role: "OWNER" }, include: { user: true } });
+    expect(owner.user.email).to.equal("demo.owner.second-cafe@example.com");
+    // Each sees only its own records.
+    const kape = await prisma.business.findUniqueOrThrow({ where: { slug: "kape-kanto" } });
+    const productsIn = (businessId: string) => TenantContext.run(businessId, () => prisma.product.count());
+    expect(await productsIn(second.id)).to.be.greaterThan(0);
+    expect(await productsIn(kape.id)).to.be.greaterThan(0);
+    const kapeProduct = await TenantContext.run(kape.id, () => prisma.product.findFirstOrThrow());
+    expect(await TenantContext.run(second.id, () => prisma.product.findUnique({ where: { id: kapeProduct.id } }))).to.equal(null);
   });
 
   it("refuses to seed again without --reset", async () => {

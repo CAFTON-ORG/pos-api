@@ -1,11 +1,18 @@
 import prisma from "../../../src/utils/prisma";
+import TenantContext from "../../../src/utils/tenant-context";
+import BusinessService from "../../../src/services/business.service";
 import { seedAdmin } from "../admin.seeder";
-import { seedCatalog as seedUnitsAndLocation } from "../catalog.seeder";
-import { seedCategories } from "../category.seeder";
-import { seedStore } from "../store.seeder";
 import { Random, at, hhmm, minutesNow, realNow, runAt, setNow, startClock, stopClock } from "./clock";
 import { assertSafeToSeed, wipeDatabase } from "./guard";
-import { archiveCustomers, disableFormer, inviteEmployee, openKiosk, seedPeople } from "./people.seeder";
+import {
+  archiveCustomers,
+  demoOwner,
+  disableFormer,
+  inviteEmployee,
+  openKiosk,
+  seedPeople,
+  type Person,
+} from "./people.seeder";
 import { archiveSeasonal, seedCatalog } from "./catalog.seeder";
 import { Purchasing } from "./purchasing";
 import { Sales } from "./sales";
@@ -23,7 +30,12 @@ const SEED = 20261117;
  */
 const CONCURRENT_SALES = 6;
 
+/** The demo café (pos-web's landing page example). */
+export const DEMO_BUSINESS = "Kapé Kanto";
+
 export type DemoOptions = {
+  /** Which business to seed (default Kapé Kanto). Seed twice with different names for two demo businesses. */
+  business?: string;
   /** Days of history, ending today (default 90). */
   days?: number;
   /** Wipe the database first (base seed included). */
@@ -41,9 +53,15 @@ export type DemoOptions = {
  * that already has demo data (without `reset`) or a store's own records
  * (without `force`).
  */
-export async function seedDemo({ days = 90, reset = false, force = false, log = () => {} }: DemoOptions = {}) {
+export async function seedDemo({
+  business = DEMO_BUSINESS,
+  days = 90,
+  reset = false,
+  force = false,
+  log = () => {},
+}: DemoOptions = {}) {
   if (!Number.isInteger(days) || days < 1) throw new Error("days must be a whole number, at least 1.");
-  await assertSafeToSeed({ reset, force });
+  await assertSafeToSeed({ reset, force, business });
   if (reset) {
     await wipeDatabase();
     log("Wiped the database.");
@@ -53,43 +71,54 @@ export async function seedDemo({ days = 90, reset = false, force = false, log = 
   startClock();
   try {
     setNow(at(days - 1, hhmm("05:30")));
-    await seedUnitsAndLocation();
-    await seedCategories();
-    await seedStore();
-    if (process.env.ADMIN_EMAIL) await seedAdmin();
-
-    const random = new Random(SEED);
-    const people = await seedPeople(random);
-    const suppliers = await Purchasing.seedSuppliers();
-    const catalog = await seedCatalog(people);
-    log(`Seeded the store, ${people.customers.length} customers, 5 suppliers and ${Object.keys(catalog.items).length} products.`);
-
-    const world: World = {
-      days,
-      random,
-      people,
-      catalog,
-      stock: new StockMirror(),
-      suppliers,
-      usage: new Map(),
-      later: new Map(),
-      invoiceNo: { kusina: 10231, bakery: 501, roaster: 2207, metro: 88410, dairy: 301 },
-      milestones: {
-        kioskOpens: Math.floor((days - 1) / 2),
-        seasonalEnds: Math.round((days - 1) * 0.4),
-        formerLeaves: Math.round((days - 1) * 0.6),
-      },
-      counts: { sales: 0, skipped: 0, voids: 0, refunds: 0 },
-    };
-    await playHistory(world, log);
-    await finish(world);
-    log(
-      `${world.counts.sales} sales (${world.counts.voids} voided, ${world.counts.refunds} with refunds) over ${days} days, in ${Math.round((realNow().getTime() - started) / 1000)} s.`,
-    );
-    return world.counts;
+    // The café is its own business, made the way the app makes one; everything
+    // below belongs to it.
+    const owners = await demoOwner(business);
+    const { id } = await BusinessService.createBusiness(owners.owner.id, { name: business });
+    return await TenantContext.run(id, () => playDemo(days, log, owners, started));
   } finally {
     stopClock();
   }
+}
+
+async function playDemo(
+  days: number,
+  log: (line: string) => void,
+  owners: { owner: Person; alsoCashier: Person | null },
+  started: number,
+) {
+  // Your own admin account joins as an ADMIN: the demo owner is the business's OWNER.
+  if (process.env.ADMIN_EMAIL) await seedAdmin({ owner: false });
+
+  const random = new Random(SEED);
+  const people = await seedPeople(random, owners);
+  const suppliers = await Purchasing.seedSuppliers();
+  const catalog = await seedCatalog(people);
+  log(`Seeded the store, ${people.customers.length} customers, 5 suppliers and ${Object.keys(catalog.items).length} products.`);
+
+  const world: World = {
+    days,
+    random,
+    people,
+    catalog,
+    stock: new StockMirror(),
+    suppliers,
+    usage: new Map(),
+    later: new Map(),
+    invoiceNo: { kusina: 10231, bakery: 501, roaster: 2207, metro: 88410, dairy: 301 },
+    milestones: {
+      kioskOpens: Math.floor((days - 1) / 2),
+      seasonalEnds: Math.round((days - 1) * 0.4),
+      formerLeaves: Math.round((days - 1) * 0.6),
+    },
+    counts: { sales: 0, skipped: 0, voids: 0, refunds: 0 },
+  };
+  await playHistory(world, log);
+  await finish(world);
+  log(
+    `${world.counts.sales} sales (${world.counts.voids} voided, ${world.counts.refunds} with refunds) over ${days} days, in ${Math.round((realNow().getTime() - started) / 1000)} s.`,
+  );
+  return world.counts;
 }
 
 /**

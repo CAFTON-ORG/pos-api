@@ -1,4 +1,6 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
+import CounterRepo from "./counter.repository";
 import { unitFields } from "./unit.repository";
 import type { PaymentMethod, Prisma, RefundReason, ReturnDisposition, SaleStatus } from "../generated/prisma/client";
 
@@ -48,11 +50,11 @@ export default class SaleRepo {
   }
 
   static async findByReceiptNo(receiptNo: number): Promise<SaleDetail | null> {
-    return prisma.sale.findUnique({ where: { receiptNo }, include: saleDetail });
+    return prisma.sale.findFirst({ where: { receiptNo }, include: saleDetail });
   }
 
   static async findByClientRequestId(clientRequestId: string): Promise<SaleDetail | null> {
-    return prisma.sale.findUnique({ where: { clientRequestId }, include: saleDetail });
+    return prisma.sale.findFirst({ where: { clientRequestId }, include: saleDetail });
   }
 
   /** What checkout needs to know about each variant being sold, with the modifiers its product offers. */
@@ -188,11 +190,12 @@ export default class SaleRepo {
 
   /** Holds the sale until the transaction ends, so a void and a refund can't overlap. */
   static async lock(db: Db, id: string) {
-    await db.$queryRaw`SELECT "id" FROM "Sale" WHERE "id" = ${id} FOR UPDATE`;
+    await db.$queryRaw`SELECT "id" FROM "Sale" WHERE "id" = ${id} AND "businessId" = ${TenantContext.businessId()} FOR UPDATE`;
   }
 
-  static async create(db: Db, data: Prisma.SaleUncheckedCreateInput) {
-    return db.sale.create({ data });
+  /** Takes the business's next receipt number: call it inside the sale's transaction. */
+  static async create(db: Db, data: Omit<Prisma.SaleUncheckedCreateInput, "receiptNo">) {
+    return db.sale.create({ data: { ...data, receiptNo: await CounterRepo.next(db, "RECEIPT") } });
   }
 
   static async update(db: Db, id: string, data: Prisma.SaleUncheckedUpdateInput) {

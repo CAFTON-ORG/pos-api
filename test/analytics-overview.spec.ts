@@ -7,7 +7,7 @@ import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
 import { STORE_TIMEZONE } from "../src/config";
 import { addDays, bucketStarts, localDate, resolveWindow, startOfLocalDay } from "../src/utils/report-window.util";
-import { hasTestDatabase, resetDatabase } from "./db";
+import { hasTestDatabase, resetDatabase, TEST_TENANT } from "./db";
 import type { Permission, Role } from "../src/generated/prisma/client";
 
 describe("Analytics overview", () => {
@@ -94,7 +94,7 @@ describe("Analytics overview", () => {
   });
 
   const bearer = (userId: string, role: Role, permissions: Permission[] = []) =>
-    `Bearer ${JwtUtil.signAccessToken({ userId, role, permissions })}`;
+    `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId, role, permissions })}`;
   const admin = bearer("admin-1", "ADMIN");
   const ana = bearer("emp-1", "EMPLOYEE");
   // Sees stock and orders, but no costs.

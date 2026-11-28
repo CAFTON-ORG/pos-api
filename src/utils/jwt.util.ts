@@ -2,11 +2,18 @@ import "./node-buffer-polyfill.util";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import { ACCESS_TOKEN_SECRET, ACCESS_TOKEN_EXPIRY, REFRESH_TOKEN_SECRET, REFRESH_TOKEN_EXPIRY } from "../config";
-import type { Permission, Role } from "../generated/prisma/client";
+import type { MembershipRole, Permission } from "../generated/prisma/client";
 
 export type AccessTokenPayload = {
   userId: string;
-  role: Role;
+  /**
+   * The business this token works in, and the person's membership there
+   * (pos-api#56). Null for a session without a business yet (pos-api#57).
+   */
+  businessId: string | null;
+  membershipId: string | null;
+  /** Their role in that business. */
+  role: MembershipRole | null;
   // What an admin granted, not the effective set (see PermissionUtil).
   // Missing on tokens issued before permissions existed.
   permissions?: Permission[];

@@ -1,67 +1,121 @@
 import UserRepo from "../repositories/user.repository";
 import UserAuthRepo from "../repositories/user-auth.repository";
 import UserSessionRepo from "../repositories/user-session.repository";
+import MembershipRepo, { accessRole } from "../repositories/membership.repository";
 import JwtUtil, { RefreshTokenPayload } from "../utils/jwt.util";
 import TokenUtil from "../utils/token.util";
 import PasswordUtil from "../utils/password.util";
 import GoogleUtil, { GoogleProfile } from "../utils/google.util";
 import RedisUtil from "../utils/redis.util";
-import RedisKeys from "../utils/redis-keys.util";
+import RedisKeys, { OTP_MAX_ATTEMPTS, OTP_TTL_SECONDS } from "../utils/redis-keys.util";
 import durationToMs from "../utils/duration.util";
 import ApiError from "../utils/api-error.util";
 import PermissionUtil from "../utils/permission.util";
+import TenantContext from "../utils/tenant-context";
+import EmailTemplates from "../utils/email-templates.util";
+import { sendEmail } from "../utils/mailer";
+import logger from "../utils/logger";
 import NotificationService from "./notification.service";
-import { ACCESS_TOKEN_EXPIRY, GOOGLE_ALLOWED_HD, REFRESH_TOKEN_EXPIRY } from "../config";
-import type { Permission, Role, User } from "../generated/prisma/client";
+import { ACCESS_TOKEN_EXPIRY, GOOGLE_ALLOWED_HD, REFRESH_TOKEN_EXPIRY, WEB_APP_URL, isDev } from "../config";
+import type { MembershipRole, Permission, Role, User } from "../generated/prisma/client";
 
 export type SessionContext = { userAgent?: string; ip?: string };
-/** [permissions] is the effective set: every permission for an admin. */
-export type AuthUser = { id: string; email: string; name: string; role: Role; permissions: Permission[] };
+
+/**
+ * The signed-in person in the business the session works in. [role] is for
+ * access checks (the owner counts as ADMIN); [membershipRole] is their actual
+ * role there. [permissions] is the effective set: every permission for an
+ * admin. With no business yet (a new account, or one removed from every
+ * business), [business] and [membershipRole] are null and only the account
+ * and business routes answer.
+ */
+export type AuthUser = {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  membershipRole: MembershipRole | null;
+  permissions: Permission[];
+  business: { id: string; name: string; slug: string; timezone: string } | null;
+};
+type SessionMembership = Awaited<ReturnType<typeof MembershipRepo.forSession>>;
 export type AuthResult = { accessToken: string; refreshToken: string; user: AuthUser };
 
 const INVALID_CREDENTIALS = "Invalid email or password.";
 const INVALID_REFRESH = "Your session has expired. Please sign in again.";
 const REFRESH_IN_PROGRESS = "Session refresh already in progress.";
-export const DISABLED_MESSAGE = "Your account is disabled. Ask an admin.";
 const INVALID_INVITE = "This invite link is invalid or has expired. Ask an admin to send a new one.";
+const INVALID_CODE = "Invalid or expired code.";
+export const ACCOUNT_EXISTS = "You already have an account. Sign in, or reset your password if you've forgotten it.";
 
 // A rotated refresh token presented again within this window is two requests
 // from the same browser racing to refresh — harmless. Later than this, it's a
 // replay of an old (likely stolen) token.
 const REUSE_GRACE_MS = 30_000;
+// Past this, every older access token has expired on its own anyway.
+const REVOCATION_TTL_S = () => Math.ceil(durationToMs(ACCESS_TOKEN_EXPIRY) / 1000);
 
 export default class AuthService {
   static normalizeEmail(email: string): string {
     return email.trim().toLowerCase();
   }
 
-  static toAuthUser(user: User): AuthUser {
+  static toAuthUser(user: User, membership: SessionMembership): AuthUser {
+    if (!membership) {
+      return {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: "EMPLOYEE",
+        membershipRole: null,
+        permissions: [],
+        business: null,
+      };
+    }
+    const role = accessRole(membership.role);
     return {
       id: user.id,
       email: user.email,
       name: user.name,
-      role: user.role,
-      permissions: PermissionUtil.effective(user.role, user.permissions),
+      role,
+      membershipRole: membership.role,
+      permissions: PermissionUtil.effective(role, membership.permissions),
+      business: membership.business,
     };
   }
 
-  static async issueSession(user: User, ctx: SessionContext): Promise<AuthResult> {
-    const accessToken = JwtUtil.signAccessToken({ userId: user.id, role: user.role, permissions: user.permissions });
+  /**
+   * Opens a session in one of the person's businesses: [businessId] if they
+   * can work there, else the one they worked in last; with none, a session
+   * without a business (pos-api#56, #57).
+   */
+  static async issueSession(user: User, ctx: SessionContext, businessId?: string | null): Promise<AuthResult> {
+    const membership = await MembershipRepo.forSession(user.id, businessId ?? user.lastBusinessId);
+
+    const accessToken = JwtUtil.signAccessToken({
+      userId: user.id,
+      businessId: membership?.businessId ?? null,
+      membershipId: membership?.id ?? null,
+      role: membership?.role ?? null,
+      permissions: membership?.permissions ?? [],
+    });
     const refreshToken = JwtUtil.signRefreshToken(user.id);
     await UserSessionRepo.create({
       userId: user.id,
+      businessId: membership?.businessId ?? null,
       tokenHash: TokenUtil.hash(refreshToken),
       expiresAt: new Date(Date.now() + durationToMs(REFRESH_TOKEN_EXPIRY)),
       userAgent: ctx.userAgent?.slice(0, 512),
       ip: ctx.ip,
     });
-    return { accessToken, refreshToken, user: this.toAuthUser(user) };
+    if (membership) await MembershipRepo.touch(membership);
+    return { accessToken, refreshToken, user: this.toAuthUser(user, membership) };
   }
 
   /** A fresh sign-in (as opposed to a refresh): also records lastLoginAt. */
-  static async completeLogin(user: User, ctx: SessionContext): Promise<AuthResult> {
+  static async completeLogin(user: User, ctx: SessionContext, businessId?: string | null): Promise<AuthResult> {
     await UserRepo.touchLastLogin(user.id);
-    return this.issueSession(user, ctx);
+    return this.issueSession(user, ctx, businessId);
   }
 
   /**
@@ -71,8 +125,27 @@ export default class AuthService {
   static async revokeAll(userId: string) {
     await UserSessionRepo.deleteAllForUser(userId);
     await RedisUtil.useConnection().set(RedisKeys.revokedBefore(userId), String(Date.now()), {
-      // Past this, every older access token has expired on its own anyway.
-      EX: Math.ceil(durationToMs(ACCESS_TOKEN_EXPIRY) / 1000),
+      EX: REVOCATION_TTL_S(),
+    });
+  }
+
+  /**
+   * Signs someone out of one business: their access tokens for it stop
+   * working now, and their sessions there end. Their other businesses are
+   * untouched (pos-api#59).
+   */
+  static async revokeMembership(membership: { id: string; userId: string; businessId: string }) {
+    await UserSessionRepo.deleteForBusiness(membership.businessId, membership.userId);
+    await RedisUtil.useConnection().set(RedisKeys.membershipRevokedBefore(membership.id), String(Date.now()), {
+      EX: REVOCATION_TTL_S(),
+    });
+  }
+
+  /** Everyone working in a business stops, now: it was deleted (pos-api#58). */
+  static async revokeBusiness(businessId: string) {
+    await UserSessionRepo.deleteForBusiness(businessId);
+    await RedisUtil.useConnection().set(RedisKeys.businessRevokedBefore(businessId), String(Date.now()), {
+      EX: REVOCATION_TTL_S(),
     });
   }
 
@@ -82,7 +155,6 @@ export default class AuthService {
 
     const valid = await PasswordUtil.compareOrDummy(password, local?.passwordHash);
     if (!user || !valid) throw new ApiError(401, INVALID_CREDENTIALS);
-    if (user.status === "DISABLED") throw new ApiError(403, DISABLED_MESSAGE);
 
     return this.completeLogin(user, ctx);
   }
@@ -103,46 +175,66 @@ export default class AuthService {
     let user = await UserRepo.findByProviderAccount("GOOGLE", profile.googleId);
 
     if (!user) {
-      // POS accounts are created by an admin. Google only ever links to one.
-      user = await UserRepo.findByEmail(profile.email);
-      if (!user) throw new ApiError(403, "No POS account uses this Google email. Ask an admin to add you.");
-      if (user.status === "DISABLED") throw new ApiError(403, DISABLED_MESSAGE);
-      if (user.auths.some((a) => a.provider === "GOOGLE")) {
-        throw new ApiError(409, "This account is linked to a different Google account.");
+      const email = this.normalizeEmail(profile.email);
+      user = await UserRepo.findByEmail(email);
+      if (!user) {
+        // Google proved the email: a new account, with no business yet (pos-api#57).
+        user = await UserRepo.create({
+          email,
+          name: profile.name?.trim() || email.split("@")[0],
+          emailVerifiedAt: new Date(),
+          auth: { provider: "GOOGLE", providerAccountId: profile.googleId },
+        });
+      } else {
+        if (user.auths.some((a) => a.provider === "GOOGLE")) {
+          throw new ApiError(409, "This account is linked to a different Google account.");
+        }
+        const firstSignIn = user.auths.length === 0;
+        await UserAuthRepo.create(user.id, { provider: "GOOGLE", providerAccountId: profile.googleId });
+        if (!user.emailVerifiedAt) user = await UserRepo.update(user.id, { emailVerifiedAt: new Date() });
+        // Invited before they had any way to sign in: Google proved the
+        // invited email, so the invites are accepted, as a set-password link would.
+        if (firstSignIn) await this.acceptAllInvites(user);
       }
-      await UserAuthRepo.create(user.id, { provider: "GOOGLE", providerAccountId: profile.googleId });
-    }
-
-    if (user.status === "DISABLED") throw new ApiError(403, DISABLED_MESSAGE);
-    if (user.status === "INVITED") {
-      user = await UserRepo.update(user.id, { status: "ACTIVE" });
-      await NotificationService.onEmployeeJoined(user);
     }
 
     return this.completeLogin(user, ctx);
   }
 
+  /** Accepts a set-password invite: the link proves the email, the password makes the account usable. */
   static async acceptInvite(token: string, password: string, ctx: SessionContext): Promise<AuthResult> {
     const redis = RedisUtil.useConnection();
     const key = RedisKeys.invite(TokenUtil.hash(token));
 
-    const userId = await redis.get(key);
-    if (!userId) throw new ApiError(400, INVALID_INVITE);
-
-    // Once the account is active (password set, or signed in with Google),
-    // any outstanding invite link is dead.
-    const user = await UserRepo.findById(userId);
-    if (!user || user.status !== "INVITED") {
-      await redis.del(key);
-      throw new ApiError(400, INVALID_INVITE);
-    }
+    const membershipId = await redis.get(key);
+    if (!membershipId) throw new ApiError(400, INVALID_INVITE);
     await redis.del(key);
 
-    await UserAuthRepo.upsertPassword(user.id, await PasswordUtil.hash(password));
-    const activated = await UserRepo.update(user.id, { status: "ACTIVE" });
-    await NotificationService.onEmployeeJoined(activated);
+    const membership = await MembershipRepo.findById(membershipId);
+    if (!membership || membership.status !== "INVITED") throw new ApiError(400, INVALID_INVITE);
 
-    return this.completeLogin(activated, ctx);
+    await UserAuthRepo.upsertPassword(membership.userId, await PasswordUtil.hash(password));
+    const user = await UserRepo.update(membership.userId, { emailVerifiedAt: new Date() });
+    await this.joined(membership);
+
+    return this.completeLogin(user, ctx, membership.businessId);
+  }
+
+  /** An invited member starts working in the business; its admins hear about it. */
+  static async joined(membership: {
+    id: string;
+    businessId: string;
+    user: { id: string; name: string; email: string };
+  }) {
+    await MembershipRepo.update(membership.id, { status: "ACTIVE" });
+    await TenantContext.run(membership.businessId, () => NotificationService.onEmployeeJoined(membership.user));
+  }
+
+  private static async acceptAllInvites(user: { id: string }) {
+    for (const invite of await MembershipRepo.listInvitations(user.id)) {
+      const membership = await MembershipRepo.findById(invite.membershipId);
+      if (membership) await this.joined(membership);
+    }
   }
 
   static async refresh(refreshToken: string | undefined, ctx: SessionContext): Promise<AuthResult> {
@@ -171,10 +263,11 @@ export default class AuthService {
     if (!claimed) throw new ApiError(409, REFRESH_IN_PROGRESS);
 
     const user = await UserRepo.findById(session.userId);
-    if (!user || user.status !== "ACTIVE") throw new ApiError(401, INVALID_REFRESH);
+    if (!user) throw new ApiError(401, INVALID_REFRESH);
 
-    // Re-read on every refresh, so role and permission changes reach the access token.
-    return this.issueSession(user, ctx);
+    // Re-read on every refresh, so role and permission changes reach the access
+    // token. Stays in the session's business while the person can work there.
+    return this.issueSession(user, ctx, session.businessId);
   }
 
   static async logout(refreshToken: string | undefined) {
@@ -182,14 +275,26 @@ export default class AuthService {
     await UserSessionRepo.deleteByTokenHash(TokenUtil.hash(refreshToken));
   }
 
-  /** The signed-in user, plus which sign-in methods they have — the web app
-   * uses that to know whether changing the password needs the current one.
-   * [permissions] is the effective set, so an admin gets every permission. */
-  static async me(userId: string) {
-    const user = await UserRepo.findPublicById(userId);
-    if (!user) throw new ApiError(404, "Account not found.");
+  /**
+   * The signed-in person, in the business their session works in (none: a
+   * session without a business), plus which sign-in methods they have — the
+   * web app uses that to know whether changing the password needs the
+   * current one. [permissions] is the effective set.
+   */
+  static async me(userId: string, businessId: string | null) {
+    const account = await UserRepo.findAccount(userId);
+    if (!account) throw new ApiError(404, "Account not found.");
+    const membership = businessId ? await MembershipRepo.findUsable(userId, businessId) : null;
     const providers = await UserAuthRepo.listProviders(userId);
-    return { ...user, permissions: PermissionUtil.effective(user.role, user.permissions), providers };
+    const role = membership ? accessRole(membership.role) : "EMPLOYEE";
+    return {
+      ...account,
+      role,
+      membershipRole: membership?.role ?? null,
+      permissions: membership ? PermissionUtil.effective(role, membership.permissions) : [],
+      business: membership?.business ?? null,
+      providers,
+    };
   }
 
   /**
@@ -198,12 +303,13 @@ export default class AuthService {
    */
   static async changePassword(
     userId: string,
+    businessId: string | null,
     currentPassword: string | undefined,
     newPassword: string,
     ctx: SessionContext,
   ): Promise<AuthResult> {
     const user = await UserRepo.findById(userId);
-    if (!user || user.status !== "ACTIVE") throw new ApiError(401, INVALID_REFRESH);
+    if (!user) throw new ApiError(401, INVALID_REFRESH);
 
     const local = user.auths.find((a) => a.provider === "LOCAL");
     if (local?.passwordHash) {
@@ -214,6 +320,84 @@ export default class AuthService {
 
     await UserAuthRepo.upsertPassword(user.id, await PasswordUtil.hash(newPassword));
     await this.revokeAll(user.id);
-    return this.issueSession(user, ctx);
+    return this.issueSession(user, ctx, businessId);
+  }
+
+  // ─── Sign-up (pos-api#57) ──────────────────────────────────────────────────
+
+  /**
+   * Step 1: emails a 6-digit code to prove the address. Nothing is saved, so a
+   * stranger's attempt can't touch the account. The reply is the same
+   * whether or not the email has an account (no enumeration): an existing
+   * account gets a "you already have an account" email instead of a code.
+   */
+  static async startSignUp(rawEmail: string) {
+    const email = this.normalizeEmail(rawEmail);
+    const user = await UserRepo.findByEmail(email);
+    const registered = !!user && user.auths.length > 0;
+
+    let subject: string;
+    let html: string;
+    if (registered) {
+      subject = "You already have a Cafton POS account";
+      html = EmailTemplates.accountExists(`${WEB_APP_URL}/login`, `${WEB_APP_URL}/forgot-password`);
+    } else {
+      const otp = TokenUtil.generateOtp();
+      const redis = RedisUtil.useConnection();
+      await redis.set(RedisKeys.signUpOtp(email), otp, { EX: OTP_TTL_SECONDS });
+      await redis.del(RedisKeys.signUpOtpAttempts(email));
+      subject = "Your Cafton POS sign-up code";
+      html = EmailTemplates.signUpOtp(otp);
+      if (isDev) logger.info(`[sign-up] dev-only code for ${email}: ${otp}`);
+    }
+
+    // Logged, not thrown: a 500 only for some emails would give them away.
+    try {
+      await sendEmail({ to: email, subject, html });
+    } catch (error) {
+      logger.error(`[sign-up] could not email ${email}: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * Step 2: the code, with the name and password. Creates the account (or
+   * finishes one an admin invited, which had no way to sign in yet) and
+   * signs them in. With no business yet, the session has none: the web app
+   * goes to create-a-business, or to their invitations.
+   */
+  static async finishSignUp(
+    input: { email: string; code: string; name: string; password: string },
+    ctx: SessionContext,
+  ): Promise<AuthResult> {
+    const email = this.normalizeEmail(input.email);
+    const redis = RedisUtil.useConnection();
+    const otpKey = RedisKeys.signUpOtp(email);
+    const attemptsKey = RedisKeys.signUpOtpAttempts(email);
+
+    const attempts = await redis.incr(attemptsKey);
+    if (attempts === 1) await redis.expire(attemptsKey, OTP_TTL_SECONDS);
+    if (attempts > OTP_MAX_ATTEMPTS) {
+      await redis.del(otpKey);
+      throw new ApiError(429, "Too many attempts. Request a new code.");
+    }
+    const stored = await redis.get(otpKey);
+    if (!stored || stored !== input.code) throw new ApiError(400, INVALID_CODE);
+    await redis.del([otpKey, attemptsKey]);
+
+    const passwordHash = await PasswordUtil.hash(input.password);
+    let user = await UserRepo.findByEmail(email);
+    if (user && user.auths.length > 0) throw new ApiError(409, ACCOUNT_EXISTS);
+    if (user) {
+      await UserAuthRepo.upsertPassword(user.id, passwordHash);
+      user = await UserRepo.update(user.id, { emailVerifiedAt: new Date() });
+    } else {
+      user = await UserRepo.create({
+        email,
+        name: input.name.trim(),
+        emailVerifiedAt: new Date(),
+        auth: { provider: "LOCAL", passwordHash },
+      });
+    }
+    return this.completeLogin(user, ctx);
   }
 }

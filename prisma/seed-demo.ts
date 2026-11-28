@@ -2,16 +2,24 @@ import prisma from "../src/utils/prisma";
 import { DemoSeedRefused, STAFF, demoPassword, seedDemo } from "./seeders/demo";
 
 /**
- * yarn db:seed:demo [--reset] [--force] [--days N]
+ * yarn db:seed:demo [--reset] [--force] [--days N] [--business "Name"]
  *
  * Fills a development or demo database with the demo café (see
  * prisma/seeders/demo). Never runs with NODE_ENV=production.
  */
 function parseArgs(argv: string[]) {
   const flag = (name: string) => argv.includes(`--${name}`);
-  const daysArg = argv.find((a) => a.startsWith("--days"));
-  const days = daysArg?.includes("=") ? daysArg.split("=")[1] : daysArg ? argv[argv.indexOf(daysArg) + 1] : undefined;
-  return { reset: flag("reset"), force: flag("force"), days: days === undefined ? undefined : Number(days) };
+  const value = (name: string) => {
+    const arg = argv.find((a) => a.startsWith(`--${name}`));
+    return arg?.includes("=") ? arg.split("=").slice(1).join("=") : arg ? argv[argv.indexOf(arg) + 1] : undefined;
+  };
+  const days = value("days");
+  return {
+    reset: flag("reset"),
+    force: flag("force"),
+    days: days === undefined ? undefined : Number(days),
+    business: value("business"),
+  };
 }
 
 async function main() {

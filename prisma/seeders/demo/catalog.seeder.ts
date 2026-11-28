@@ -117,9 +117,6 @@ export type Catalog = {
 export const MILK_PER_DRINK = "0.200";
 export const BEANS_PER_SHOT = "0.018";
 
-/** The base seed's general-store categories: archived, as an admin would, since this is a café. */
-const GENERAL_STORE = ["Beverages", "Bakery", "Grocery", "Snacks", "Household", "Apparel", "Hardware"];
-
 /**
  * Categories, the supplies and products, the modifier groups, and the
  * Register's quick keys (#48), through the same services as the app. Products
@@ -128,9 +125,6 @@ const GENERAL_STORE = ["Beverages", "Bakery", "Grocery", "Snacks", "Household", 
 export async function seedCatalog(people: People): Promise<Catalog> {
   const viewer = { id: people.owner.id, canViewCost: true };
 
-  for (const category of await prisma.category.findMany({ where: { name: { in: GENERAL_STORE } } })) {
-    await CatalogService.updateCategory(category.id, { status: "ARCHIVED" });
-  }
   const categories = new Map<string, string>();
   for (const name of [...new Set(ITEMS.map((i) => i.category))]) {
     const existing = await prisma.category.findFirst({ where: { name } });

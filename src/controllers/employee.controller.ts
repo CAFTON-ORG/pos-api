@@ -4,10 +4,13 @@ import EmployeeService from "../services/employee.service";
 import PaginationUtil from "../utils/pagination.util";
 import ApiError from "../utils/api-error.util";
 import PermissionUtil, { ALL_PERMISSIONS } from "../utils/permission.util";
-import { EMPLOYEE_SORTS } from "../repositories/user.repository";
+import { EMPLOYEE_SORTS } from "../repositories/membership.repository";
 
 const ROLES = ["ADMIN", "EMPLOYEE"];
-const STATUSES = ["INVITED", "ACTIVE", "DISABLED"];
+// REMOVED: former members, listed only when asked for.
+const STATUSES = ["INVITED", "ACTIVE", "DISABLED", "REMOVED"];
+
+const actorOf = (req: Request) => ({ id: req.user!.id, membershipRole: req.user!.membershipRole });
 const locationIdsSchema = Joi.array().items(Joi.string().trim().min(1).max(40)).unique().max(50);
 
 export default class EmployeeCtrl {
@@ -129,7 +132,7 @@ export default class EmployeeCtrl {
 
     try {
       return res.json({
-        message: await EmployeeService.update(req.user!.id, req.params.id, { name, role, permissions, locationIds }),
+        message: await EmployeeService.update(actorOf(req), req.params.id, { name, role, permissions, locationIds }),
       });
     } catch (error) {
       return ApiError.send(res, error);
@@ -138,7 +141,7 @@ export default class EmployeeCtrl {
 
   static async disable(req: Request, res: Response) {
     try {
-      return res.json({ message: await EmployeeService.disable(req.user!.id, req.params.id) });
+      return res.json({ message: await EmployeeService.disable(actorOf(req), req.params.id) });
     } catch (error) {
       return ApiError.send(res, error);
     }
@@ -146,7 +149,7 @@ export default class EmployeeCtrl {
 
   static async enable(req: Request, res: Response) {
     try {
-      return res.json({ message: await EmployeeService.enable(req.params.id) });
+      return res.json({ message: await EmployeeService.enable(actorOf(req), req.params.id) });
     } catch (error) {
       return ApiError.send(res, error);
     }
@@ -154,8 +157,17 @@ export default class EmployeeCtrl {
 
   static async forceSignOut(req: Request, res: Response) {
     try {
-      await EmployeeService.forceSignOut(req.params.id);
-      return res.json({ message: "Employee signed out on every device." });
+      await EmployeeService.forceSignOut(actorOf(req), req.params.id);
+      return res.json({ message: "Employee signed out of this business on every device." });
+    } catch (error) {
+      return ApiError.send(res, error);
+    }
+  }
+
+  /** Takes them out of the business; their records stay, and they can be invited again. */
+  static async remove(req: Request, res: Response) {
+    try {
+      return res.json({ message: await EmployeeService.remove(actorOf(req), req.params.id) });
     } catch (error) {
       return ApiError.send(res, error);
     }

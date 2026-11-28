@@ -7,7 +7,7 @@ import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
 import { Prisma, type Permission, type Role } from "../src/generated/prisma/client";
 import { movingAverage } from "../src/services/cost.service";
-import { hasTestDatabase, resetCatalog, resetDatabase } from "./db";
+import { hasTestDatabase, resetCatalog, resetDatabase, TEST_TENANT } from "./db";
 
 describe("Purchasing", () => {
   const originalUseConnection = RedisUtil.useConnection;
@@ -19,7 +19,7 @@ describe("Purchasing", () => {
   });
 
   const bearer = (userId: string, role: Role, permissions: Permission[] = []) =>
-    `Bearer ${JwtUtil.signAccessToken({ userId, role, permissions })}`;
+    `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId, role, permissions })}`;
   const admin = () => bearer("admin-1", "ADMIN");
   /** A buyer: manages purchasing and sees costs, but doesn't pay suppliers. */
   const buyer = () =>

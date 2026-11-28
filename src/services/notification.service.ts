@@ -1,4 +1,6 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
+import Realtime from "../utils/realtime.util";
 import NotificationRepo, { type NotificationViewer } from "../repositories/notification.repository";
 import QuantityUtil from "../utils/quantity.util";
 import ApiError from "../utils/api-error.util";
@@ -149,6 +151,9 @@ export default class NotificationService {
   private static async safely(data: Prisma.NotificationUncheckedCreateInput) {
     try {
       await NotificationRepo.create(prisma, data);
+      // The business's open apps refetch their bell; what each person sees is up to the API.
+      const { businessId } = TenantContext.current();
+      if (businessId) Realtime.toBusiness(businessId, "notifications:changed", { category: data.category });
     } catch (error) {
       logger.error(`[notification] couldn't write ${data.type}: ${(error as Error).message}`);
     }
