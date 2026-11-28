@@ -1,4 +1,6 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
+import CounterRepo from "./counter.repository";
 import PaginationUtil, { Page } from "../utils/pagination.util";
 import type { Prisma, StockTransferStatus } from "../generated/prisma/client";
 
@@ -37,7 +39,7 @@ export default class TransferRepo {
 
   /** Holds the transfer until the transaction ends, so it can't be dispatched or received twice at once. */
   static async lock(db: Db, id: string) {
-    await db.$queryRaw`SELECT "id" FROM "StockTransfer" WHERE "id" = ${id} FOR UPDATE`;
+    await db.$queryRaw`SELECT "id" FROM "StockTransfer" WHERE "id" = ${id} AND "businessId" = ${TenantContext.businessId()} FOR UPDATE`;
   }
 
   /** Newest first. `locationIds` limits it to transfers from or to those locations. */
@@ -76,9 +78,15 @@ export default class TransferRepo {
     lines: TransferLine[];
   }) {
     const { lines, ...transfer } = data;
-    const created = await prisma.stockTransfer.create({
-      data: { ...transfer, items: { create: lines.map((l, i) => ({ ...l, sortOrder: i })) } },
-    });
+    const created = await prisma.$transaction(async (tx) =>
+      tx.stockTransfer.create({
+        data: {
+          ...transfer,
+          number: await CounterRepo.next(tx, "STOCK_TRANSFER"),
+          items: { create: lines.map((l, i) => ({ ...l, sortOrder: i })) },
+        },
+      }),
+    );
     return (await this.findById(created.id))!;
   }
 

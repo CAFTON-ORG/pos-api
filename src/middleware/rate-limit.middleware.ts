@@ -50,6 +50,35 @@ export const generalLimiter = rateLimit({
   keyGenerator: generalLimitKey,
 });
 
+/**
+ * The business a request works in, from its verified access token; else the
+ * general key. Heavy reads (reports, analytics, exports) are also counted per
+ * business, so one business can't use up the database for the others
+ * (pos-api#60).
+ */
+export function businessLimitKey(req: Request): string {
+  const authorization = req.headers.authorization;
+  const accessToken = authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
+  if (accessToken) {
+    try {
+      const { businessId } = JwtUtil.verifyAccessToken(accessToken);
+      if (businessId) return `business:${businessId}`;
+    } catch {
+      // Expired or invalid: counted as below.
+    }
+  }
+  return generalLimitKey(req);
+}
+
+export const businessReportLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: businessLimitKey,
+  message: { message: "This business is running a lot of reports. Try again in a few minutes." },
+});
+
 // Strict limit where guessing is possible (passwords, OTPs). Keyed by IP +
 // email so one employee mistyping doesn't lock out the rest of the store.
 export const authLimiter = rateLimit({

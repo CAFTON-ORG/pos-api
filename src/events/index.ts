@@ -1,5 +1,6 @@
 import { Server } from "socket.io";
-import organizationEvents from "./organization.events";
+import realtimeEvents from "./realtime.events";
+
 export default function events(io: Server) {
-  organizationEvents(io);
+  realtimeEvents(io);
 }

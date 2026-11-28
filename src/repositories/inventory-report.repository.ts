@@ -1,8 +1,10 @@
 import prisma from "../utils/prisma";
 import { Prisma } from "../generated/prisma/client";
+import TenantContext from "../utils/tenant-context";
 
 /**
- * Inventory reports, added up in SQL. Every query is limited to `locationIds`
+ * Inventory reports, added up in SQL, for the current business (see
+ * TenantContext). Every query is limited to `locationIds`
  * (null: every location) and, where it says so, a time window (`to` exclusive).
  * Money is centavos; stock below zero is never worth anything.
  */
@@ -10,6 +12,7 @@ export type ReportScope = { locationIds: string[] | null; categoryId?: string };
 export type ReportWindow = { from: Date; to: Date };
 
 const num = (v: bigint | number | Prisma.Decimal | null) => Number(v ?? 0);
+const business = () => TenantContext.businessId();
 
 const inLocations = (column: Prisma.Sql, ids: string[] | null) =>
   ids ? Prisma.sql`AND ${column} IN (${Prisma.join(ids)})` : Prisma.empty;
@@ -24,7 +27,7 @@ function trackedFrom(scope: ReportScope) {
     LEFT JOIN (
       SELECT "sl"."variantId", SUM("sl"."quantity") AS "onHand"
       FROM "StockLevel" "sl"
-      WHERE TRUE ${inLocations(Prisma.sql`"sl"."locationId"`, scope.locationIds)}
+      WHERE "sl"."businessId" = ${business()} ${inLocations(Prisma.sql`"sl"."locationId"`, scope.locationIds)}
       GROUP BY "sl"."variantId"
     ) "lvl" ON "lvl"."variantId" = "v"."id"`;
 }
@@ -32,7 +35,7 @@ function trackedFrom(scope: ReportScope) {
 /** Active, tracked items of active products (in the category, when one is asked for). */
 function trackedWhere(scope: ReportScope) {
   return Prisma.sql`
-    WHERE "v"."trackStock" = true AND "v"."status" = 'ACTIVE' AND "p"."status" = 'ACTIVE'
+    WHERE "v"."businessId" = ${business()} AND "v"."trackStock" = true AND "v"."status" = 'ACTIVE' AND "p"."status" = 'ACTIVE'
     ${scope.categoryId ? Prisma.sql`AND "p"."categoryId" = ${scope.categoryId}` : Prisma.empty}`;
 }
 
@@ -51,7 +54,7 @@ function sold(scope: ReportScope, w: ReportWindow) {
            MAX("s"."createdAt") AS "lastSoldAt"
     FROM "SaleItem" "i"
     JOIN "Sale" "s" ON "s"."id" = "i"."saleId"
-    WHERE "s"."status" <> 'VOIDED' AND "s"."createdAt" >= ${w.from} AND "s"."createdAt" < ${w.to}
+    WHERE "s"."businessId" = ${business()} AND "s"."status" <> 'VOIDED' AND "s"."createdAt" >= ${w.from} AND "s"."createdAt" < ${w.to}
     ${inLocations(Prisma.sql`"s"."locationId"`, scope.locationIds)}
     GROUP BY "i"."variantId"`;
 }
@@ -92,7 +95,7 @@ export default class InventoryReportRepo {
         SELECT "m"."variantId", SUM("m"."quantity") AS "sinceFrom",
                SUM(CASE WHEN "m"."createdAt" >= ${w.to} THEN "m"."quantity" END) AS "sinceTo"
         FROM "StockMovement" "m"
-        WHERE "m"."createdAt" >= ${w.from} ${inLocations(Prisma.sql`"m"."locationId"`, scope.locationIds)}
+        WHERE "m"."businessId" = ${business()} AND "m"."createdAt" >= ${w.from} ${inLocations(Prisma.sql`"m"."locationId"`, scope.locationIds)}
         GROUP BY "m"."variantId"
       ) "mv" ON "mv"."variantId" = "v"."id"
       ${trackedWhere(scope)}`;
@@ -121,7 +124,7 @@ export default class InventoryReportRepo {
       LEFT JOIN (
         SELECT "i"."variantId", MAX("s"."createdAt") AS "lastSoldAt"
         FROM "SaleItem" "i" JOIN "Sale" "s" ON "s"."id" = "i"."saleId"
-        WHERE "s"."status" <> 'VOIDED' ${inLocations(Prisma.sql`"s"."locationId"`, scope.locationIds)}
+        WHERE "s"."businessId" = ${business()} AND "s"."status" <> 'VOIDED' ${inLocations(Prisma.sql`"s"."locationId"`, scope.locationIds)}
         GROUP BY "i"."variantId"
       ) "last" ON "last"."variantId" = "v"."id"
       ${trackedWhere(scope)}`;
@@ -135,7 +138,7 @@ export default class InventoryReportRepo {
       FROM "StockMovement" "m"
       JOIN "ProductVariant" "v" ON "v"."id" = "m"."variantId"
       JOIN "Product" "p" ON "p"."id" = "v"."productId"
-      WHERE "m"."createdAt" >= ${w.from} AND "m"."createdAt" < ${w.to}
+      WHERE "m"."businessId" = ${business()} AND "m"."createdAt" >= ${w.from} AND "m"."createdAt" < ${w.to}
       ${inLocations(Prisma.sql`"m"."locationId"`, scope.locationIds)}
       ${scope.categoryId ? Prisma.sql`AND "p"."categoryId" = ${scope.categoryId}` : Prisma.empty}
       GROUP BY "m"."type"
@@ -152,7 +155,7 @@ export default class InventoryReportRepo {
       FROM "StockMovement" "m"
       JOIN "ProductVariant" "v" ON "v"."id" = "m"."variantId"
       JOIN "Product" "p" ON "p"."id" = "v"."productId"
-      WHERE "m"."type" IN ('ADJUSTMENT', 'COUNT', 'WASTE')
+      WHERE "m"."businessId" = ${business()} AND "m"."type" IN ('ADJUSTMENT', 'COUNT', 'WASTE')
         AND "m"."createdAt" >= ${w.from} AND "m"."createdAt" < ${w.to}
       ${inLocations(Prisma.sql`"m"."locationId"`, scope.locationIds)}
       ${scope.categoryId ? Prisma.sql`AND "p"."categoryId" = ${scope.categoryId}` : Prisma.empty}

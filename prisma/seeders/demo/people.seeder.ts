@@ -1,9 +1,12 @@
 import prisma from "../../../src/utils/prisma";
 import PasswordUtil from "../../../src/utils/password.util";
+import { slugify } from "../../../src/repositories/business.repository";
+import MembershipRepo from "../../../src/repositories/membership.repository";
+import TenantContext from "../../../src/utils/tenant-context";
 import SettingsService from "../../../src/services/settings.service";
 import LocationService, { type LocationViewer } from "../../../src/services/location.service";
 import CustomerService from "../../../src/services/customer.service";
-import type { Permission, Role, UserStatus } from "../../../src/generated/prisma/client";
+import type { MembershipStatus, Permission, Role } from "../../../src/generated/prisma/client";
 import { DEMO_OWNER_EMAIL } from "./guard";
 import type { Random } from "./clock";
 
@@ -15,7 +18,7 @@ type StaffDef = {
   email: string;
   name: string;
   role: Role;
-  status: UserStatus;
+  status: MembershipStatus;
   permissions: Permission[];
   /** Where they work (employees). The kiosk is added when it opens. */
   at: ("main" | "commissary" | "kiosk")[];
@@ -146,16 +149,21 @@ export const stockViewer = (people: People): LocationViewer & { canPay: boolean 
   canPay: false,
 });
 
-async function createStaff(key: StaffKey): Promise<Person> {
-  const def = STAFF[key];
+/**
+ * A demo account, reused when it already exists (the same people can work at
+ * two demo businesses). Accounts that have signed in get the demo password;
+ * an invited one has no way to sign in yet.
+ */
+async function account(def: { email: string; name: string; status: MembershipStatus }): Promise<Person> {
+  const existing = await prisma.user.findUnique({ where: { email: def.email } });
+  if (existing) return { id: existing.id, name: existing.name };
+  const signedIn = def.status !== "INVITED";
   const user = await prisma.user.create({
     data: {
       email: def.email,
       name: def.name,
-      role: def.role,
-      status: def.status,
-      permissions: def.permissions,
-      ...(def.status !== "INVITED" && {
+      ...(signedIn && {
+        emailVerifiedAt: new Date(),
         auths: { create: { provider: "LOCAL", passwordHash: await PasswordUtil.hash(demoPassword()) } },
       }),
     },
@@ -163,11 +171,46 @@ async function createStaff(key: StaffKey): Promise<Person> {
   return { id: user.id, name: user.name };
 }
 
+/** Creates (or reuses) a demo account and makes it a member of the current business, as STAFF says. */
+async function createStaff(key: Exclude<StaffKey, "owner">): Promise<Person> {
+  const def = STAFF[key];
+  const person = await account(def);
+  await MembershipRepo.create({
+    userId: person.id,
+    businessId: TenantContext.businessId(),
+    role: def.role,
+    status: def.status,
+    permissions: def.permissions,
+  });
+  return person;
+}
+
+/** Adds locations to a member of the current business (keeping the ones they have). */
 async function assign(userId: string, locationIds: string[]) {
-  await prisma.userLocation.createMany({
-    data: locationIds.map((locationId) => ({ userId, locationId })),
+  const membership = await MembershipRepo.find(userId, TenantContext.businessId());
+  if (!membership) return;
+  await prisma.membershipLocation.createMany({
+    data: locationIds.map((locationId) => ({ membershipId: membership.id, locationId })),
     skipDuplicates: true,
   });
+}
+
+/**
+ * Who owns a demo business: the demo owner, or, when they already own one,
+ * an owner of its own ("demo.owner.<slug>@example.com"), with the demo owner
+ * working there as a cashier. So one person is OWNER of one demo business
+ * and EMPLOYEE of the other, for trying the business switcher.
+ */
+export async function demoOwner(businessName: string): Promise<{ owner: Person; alsoCashier: Person | null }> {
+  const first = await account(STAFF.owner);
+  const ownsOne = (await MembershipRepo.countOwned(first.id)) > 0;
+  if (!ownsOne) return { owner: first, alsoCashier: null };
+  const owner = await account({
+    ...STAFF.owner,
+    email: `demo.owner.${slugify(businessName)}@example.com`,
+    name: `Owner of ${businessName}`,
+  });
+  return { owner, alsoCashier: first };
 }
 
 /** The landing page's example café (pos-web `features/landing/lib/sample-cafe.ts`). */
@@ -223,8 +266,10 @@ const ARCHIVED_CUSTOMERS = ["Daniel Ocampo", "Ramon Dizon"];
  * Staff are written directly rather than invited through EmployeeService,
  * which would email them.
  */
-export async function seedPeople(random: Random): Promise<People> {
-  const owner = await createStaff("owner");
+export async function seedPeople(
+  random: Random,
+  { owner, alsoCashier }: { owner: Person; alsoCashier: Person | null },
+): Promise<People> {
   const admin = { id: owner.id, isAdmin: true, canViewInventory: true, canViewCost: true };
 
   await SettingsService.updateStore(owner.id, STORE);
@@ -251,6 +296,16 @@ export async function seedPeople(random: Random): Promise<People> {
       staff[key]!.id,
       STAFF[key].at.flatMap((place) => (place === "kiosk" ? [] : [where[place]])),
     );
+  }
+
+  if (alsoCashier) {
+    await MembershipRepo.create({
+      userId: alsoCashier.id,
+      businessId: TenantContext.businessId(),
+      role: "EMPLOYEE",
+      status: "ACTIVE",
+    });
+    await assign(alsoCashier.id, [main.id]);
   }
 
   const customerViewer = { id: owner.id, isAdmin: true, canManage: true };
@@ -298,7 +353,8 @@ export async function openKiosk(people: People) {
 
 /** A cashier who left: disabled, so they can't sign in, while their sales keep their name. */
 export async function disableFormer(people: People) {
-  await prisma.user.update({ where: { id: people.former.id }, data: { status: "DISABLED" } });
+  const membership = await MembershipRepo.find(people.former.id, TenantContext.businessId());
+  if (membership) await MembershipRepo.update(membership.id, { status: "DISABLED" });
 }
 
 /** A new hire, invited but not signed in yet. No email is sent: the invite link is made in the app. */

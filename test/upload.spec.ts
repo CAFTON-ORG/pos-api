@@ -7,7 +7,7 @@ import RedisUtil from "../src/utils/redis.util";
 import StorageUtil from "../src/utils/storage.util";
 import JwtUtil from "../src/utils/jwt.util";
 import { deleteOrphanedImages } from "../src/jobs/image-cleanup.job";
-import { hasTestDatabase, resetCatalog, resetDatabase } from "./db";
+import { hasTestDatabase, resetCatalog, resetDatabase, TEST_TENANT } from "./db";
 
 // R2 is replaced by an in-memory bucket, so nothing here needs credentials or
 // a network. (That the presigned URL signs content-type and content-length is
@@ -50,13 +50,13 @@ describe("Product images", () => {
     Object.assign(StorageUtil, originals);
   });
 
-  const admin = `Bearer ${JwtUtil.signAccessToken({ userId: "admin-1", role: "ADMIN", permissions: [] })}`;
+  const admin = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "admin-1", role: "ADMIN", permissions: [] })}`;
   const presign = (body: object, token = admin) =>
     request(app).post("/api/uploads/product-image").set("Authorization", token).send(body);
 
   describe("presigned upload URLs", () => {
     it("are admin-only", async () => {
-      const employee = `Bearer ${JwtUtil.signAccessToken({
+      const employee = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT,
         userId: "e-1",
         role: "EMPLOYEE",
         permissions: ["INVENTORY_VIEW", "INVENTORY_RESTOCK", "INVENTORY_ADJUST", "COST_VIEW"],
@@ -119,7 +119,7 @@ describe("Product images", () => {
         uploadedById: "admin-1",
         uploadedAt: null,
       });
-      expect(file.key).to.match(/^products\/[0-9a-f-]{36}\.webp$/);
+      expect(file.key).to.match(/^b\/biz-test\/products\/[0-9a-f-]{36}\.webp$/);
       expect(uploadUrl).to.equal(`https://bucket.test/${file.key}?type=image%2Fwebp&size=5000`);
       expect(publicUrl).to.equal(`https://img.test/${file.key}`);
       expect(expiresIn).to.equal(300);
@@ -217,7 +217,7 @@ describe("Product images", () => {
 
       it("uploads under its own prefix and purpose, and won't take a product photo", async () => {
         const { fileId, key } = await logo();
-        expect(key).to.match(/^store\/[0-9a-f-]{36}\.png$/);
+        expect(key).to.match(/^b\/biz-test\/store\/[0-9a-f-]{36}\.png$/);
         expect((await prisma.file.findUniqueOrThrow({ where: { id: fileId } })).purpose).to.equal("STORE_LOGO");
 
         const productPhoto = await photo();

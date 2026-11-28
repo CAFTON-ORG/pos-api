@@ -1,4 +1,6 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
+import CounterRepo from "./counter.repository";
 import PaginationUtil, { Page } from "../utils/pagination.util";
 import type { GoodsReceiptStatus, Prisma } from "../generated/prisma/client";
 
@@ -62,7 +64,7 @@ export default class GoodsReceiptRepo {
 
   /** Holds the receipt until the transaction ends, so it can't be confirmed twice at once. */
   static async lock(db: Db, id: string) {
-    await db.$queryRaw`SELECT "id" FROM "GoodsReceipt" WHERE "id" = ${id} FOR UPDATE`;
+    await db.$queryRaw`SELECT "id" FROM "GoodsReceipt" WHERE "id" = ${id} AND "businessId" = ${TenantContext.businessId()} FOR UPDATE`;
   }
 
   static async listPaginated(f: ReceiptFilters & Page) {
@@ -105,7 +107,11 @@ export default class GoodsReceiptRepo {
   ) {
     const { lines, ...receipt } = data;
     return db.goodsReceipt.create({
-      data: { ...receipt, items: { create: lines.map((l, i) => ({ ...l, sortOrder: i })) } },
+      data: {
+        ...receipt,
+        number: await CounterRepo.next(db, "GOODS_RECEIPT"),
+        items: { create: lines.map((l, i) => ({ ...l, sortOrder: i })) },
+      },
     });
   }
 

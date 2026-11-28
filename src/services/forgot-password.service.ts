@@ -12,14 +12,14 @@ import logger from "../utils/logger";
 
 export default class ForgotPasswordService {
   /**
-   * Emails a reset code to an ACTIVE account. Deliberately silent either way —
+   * Emails a reset code to an account whose email has been confirmed. Deliberately silent either way —
    * the caller always gets the same reply, so it can't be used to find out
    * which emails have accounts.
    */
   static async sendOtp(rawEmail: string) {
     const email = AuthService.normalizeEmail(rawEmail);
     const user = await UserRepo.findByEmail(email);
-    if (!user || user.status !== "ACTIVE") return;
+    if (!user || !user.emailVerifiedAt) return;
 
     const otp = TokenUtil.generateOtp();
     const redis = RedisUtil.useConnection();
@@ -68,7 +68,7 @@ export default class ForgotPasswordService {
     await redis.del(tokenKey);
 
     const user = await UserRepo.findByEmail(email);
-    if (!user || user.status !== "ACTIVE") throw new ApiError(401, "Your reset session has expired. Request a new code.");
+    if (!user || !user.emailVerifiedAt) throw new ApiError(401, "Your reset session has expired. Request a new code.");
 
     await UserAuthRepo.upsertPassword(user.id, await PasswordUtil.hash(password));
     await AuthService.revokeAll(user.id);

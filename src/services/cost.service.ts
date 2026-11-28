@@ -1,4 +1,5 @@
 import { Prisma } from "../generated/prisma/client";
+import TenantContext from "../utils/tenant-context";
 import ProductRepo from "../repositories/product.repository";
 
 const ZERO = new Prisma.Decimal(0);
@@ -38,10 +39,11 @@ export default class CostService {
     quantity: Prisma.Decimal,
     unitCost: number,
   ): Promise<number> {
+    const businessId = TenantContext.businessId();
     const [row] = await tx.$queryRaw<{ cost: number | null; onHand: string | null }[]>`
       SELECT "cost",
-             (SELECT SUM("quantity")::text FROM "StockLevel" WHERE "variantId" = ${variantId}) AS "onHand"
-      FROM "ProductVariant" WHERE "id" = ${variantId}
+             (SELECT SUM("quantity")::text FROM "StockLevel" WHERE "variantId" = ${variantId} AND "businessId" = ${businessId}) AS "onHand"
+      FROM "ProductVariant" WHERE "id" = ${variantId} AND "businessId" = ${businessId}
       FOR UPDATE`;
     const next = movingAverage(new Prisma.Decimal(row.onHand ?? 0), row.cost, quantity, unitCost);
     if (next !== row.cost) await ProductRepo.setVariantCost(tx, variantId, next);

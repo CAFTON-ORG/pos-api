@@ -4,12 +4,12 @@ import { describe, it, before, after } from "mocha";
 import app from "../src/app";
 import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
-import { hasTestDatabase, resetDatabase } from "./db";
+import { hasTestDatabase, resetDatabase, TEST_TENANT } from "./db";
 
 describe("Pinned products (Register quick keys)", () => {
   const originalUseConnection = RedisUtil.useConnection;
-  const admin = `Bearer ${JwtUtil.signAccessToken({ userId: "admin-1", role: "ADMIN", permissions: [] })}`;
-  const cashier = `Bearer ${JwtUtil.signAccessToken({ userId: "emp-1", role: "EMPLOYEE", permissions: [] })}`;
+  const admin = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "admin-1", role: "ADMIN", permissions: [] })}`;
+  const cashier = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "emp-1", role: "EMPLOYEE", permissions: [] })}`;
   const pin = (productIds: unknown, token = admin) =>
     request(app).put("/api/products/pinned").set("Authorization", token).send({ productIds });
   const pinned = (token = admin) => request(app).get("/api/products/pinned").set("Authorization", token);

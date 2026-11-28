@@ -28,6 +28,13 @@ import "../src/utils/node-buffer-polyfill.util";
 // environment above is set before config.ts loads.
 export const mochaHooks = {
   async beforeAll() {
+    // Never send real email from a spec, whatever .env says: keep it in the outbox.
+    const mailer = await import("../src/utils/mailer");
+    const { outbox } = await import("./mail");
+    (mailer as { sendEmail: typeof mailer.sendEmail }).sendEmail = async (message) => {
+      outbox.push(message);
+      return "Email kept in the test outbox";
+    };
     const { default: server } = await import("../src/app");
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   },

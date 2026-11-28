@@ -18,5 +18,6 @@ router.post("/employees/:id/resend-invite", EmployeeCtrl.resendInvite);
 router.post("/employees/:id/disable", EmployeeCtrl.disable);
 router.post("/employees/:id/enable", EmployeeCtrl.enable);
 router.delete("/employees/:id/sessions", EmployeeCtrl.forceSignOut);
+router.delete("/employees/:id", EmployeeCtrl.remove);
 
 export default router;

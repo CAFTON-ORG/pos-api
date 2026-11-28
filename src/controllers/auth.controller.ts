@@ -9,14 +9,26 @@ const confirmRule = Joi.any().valid(Joi.ref("password")).required().messages({
   "any.only": "Password and confirm password must match.",
 });
 
-const sessionContext = (req: Request): SessionContext => ({ userAgent: req.get("user-agent"), ip: req.ip });
+export const sessionContext = (req: Request): SessionContext => ({ userAgent: req.get("user-agent"), ip: req.ip });
 
 // The refresh token only ever travels in the httpOnly cookie; the body carries
 // the access token and who signed in.
-const sendSession = (res: Response, { accessToken, refreshToken, user }: AuthResult, status = 200) => {
+export const sendSession = (res: Response, { accessToken, refreshToken, user }: AuthResult, status = 200) => {
   CookieUtil.setRefreshTokenCookie(res, refreshToken);
   return res.status(status).json({ message: { accessToken, user } });
 };
+
+/**
+ * Replaces this browser's session with a new one (switching business, or
+ * after leaving or deleting one): the old refresh session ends, the new
+ * cookie and tokens go back.
+ */
+export async function replaceSession(req: Request, res: Response, next: () => Promise<AuthResult>, status = 200) {
+  const old = CookieUtil.readRefreshTokenCookie(req.cookies);
+  const result = await next();
+  await AuthService.logout(old).catch(() => undefined);
+  return sendSession(res, result, status);
+}
 
 export default class AuthCtrl {
   static async login(req: Request, res: Response) {
@@ -69,6 +81,43 @@ export default class AuthCtrl {
     }
   }
 
+  /** Sign-up step 1: emails a code (or, for an existing account, a sign-in reminder). Same reply either way. */
+  static async startSignUp(req: Request, res: Response) {
+    const { email } = req.body ?? {};
+    const { error } = Joi.object({ email: Joi.string().email().max(254).required() }).validate({ email });
+    if (error) return res.status(400).json({ message: error.message });
+
+    try {
+      await AuthService.startSignUp(email);
+      return res.json({ message: "Check your email for a 6-digit code." });
+    } catch (error) {
+      return ApiError.send(res, error);
+    }
+  }
+
+  /** Sign-up step 2: the code, the name and the password make the account and sign them in. */
+  static async finishSignUp(req: Request, res: Response) {
+    const { email, code, name, password, confirmPassword } = req.body ?? {};
+    const schema = Joi.object({
+      email: Joi.string().email().max(254).required(),
+      code: Joi.string()
+        .pattern(/^\d{6}$/)
+        .required()
+        .messages({ "string.pattern.base": "Enter the 6-digit code from the email." }),
+      name: Joi.string().trim().min(1).max(100).required(),
+      password: passwordRule.required(),
+      confirmPassword: confirmRule,
+    });
+    const { error } = schema.validate({ email, code, name, password, confirmPassword });
+    if (error) return res.status(400).json({ message: error.message });
+
+    try {
+      return sendSession(res, await AuthService.finishSignUp({ email, code, name, password }, sessionContext(req)), 201);
+    } catch (error) {
+      return ApiError.send(res, error);
+    }
+  }
+
   static async refresh(req: Request, res: Response) {
     const refreshToken = CookieUtil.readRefreshTokenCookie(req.cookies);
 
@@ -107,7 +156,7 @@ export default class AuthCtrl {
 
   static async me(req: Request, res: Response) {
     try {
-      return res.json({ message: await AuthService.me(req.user!.id) });
+      return res.json({ message: await AuthService.me(req.user!.id, req.user!.businessId) });
     } catch (error) {
       return ApiError.send(res, error);
     }
@@ -130,7 +179,7 @@ export default class AuthCtrl {
     try {
       return sendSession(
         res,
-        await AuthService.changePassword(req.user!.id, currentPassword, password, sessionContext(req)),
+        await AuthService.changePassword(req.user!.id, req.user!.businessId, currentPassword, password, sessionContext(req)),
       );
     } catch (error) {
       return ApiError.send(res, error);

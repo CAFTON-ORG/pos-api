@@ -51,6 +51,8 @@ export const R2_PUBLIC_BASE_URL = (process.env.R2_PUBLIC_BASE_URL || "").replace
 
 // The store's time zone: what "today" and "8 AM" mean in sales reports.
 export const STORE_TIMEZONE = process.env.STORE_TIMEZONE || "Asia/Manila";
+/** How many businesses one person may own; unset or 0 means no limit (a hook for future plans). */
+export const MAX_BUSINESSES_PER_USER = Number(process.env.MAX_BUSINESSES_PER_USER) || 0;
 
 // Nightly maintenance cron (expired session cleanup — see src/jobs).
 // Disable in tests / one-off scripts with JOBS_ENABLED=false.

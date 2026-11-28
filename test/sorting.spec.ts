@@ -4,13 +4,13 @@ import { describe, it, before, after } from "mocha";
 import app from "../src/app";
 import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
-import { hasTestDatabase, resetDatabase } from "./db";
+import { createMember, hasTestDatabase, resetDatabase, TEST_BUSINESS_ID, TEST_TENANT } from "./db";
 import prisma from "../src/utils/prisma";
 
 describe("Sorting", () => {
   const originalUseConnection = RedisUtil.useConnection;
-  const admin = `Bearer ${JwtUtil.signAccessToken({ userId: "admin-1", role: "ADMIN", permissions: [] })}`;
-  const stocker = `Bearer ${JwtUtil.signAccessToken({ userId: "emp-1", role: "EMPLOYEE", permissions: ["INVENTORY_VIEW"] })}`;
+  const admin = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "admin-1", role: "ADMIN", permissions: [] })}`;
+  const stocker = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "emp-1", role: "EMPLOYEE", permissions: ["INVENTORY_VIEW"] })}`;
   const get = (path: string, token = admin) => request(app).get(path).set("Authorization", token);
   const names = (res: request.Response) => res.body.message.items.map((r: any) => r.product?.name ?? r.name);
 
@@ -104,9 +104,8 @@ describe("Sorting", () => {
       before(async () => {
         await prisma.user.update({ where: { id: "admin-1" }, data: { name: "Zed", lastLoginAt: new Date(Date.now() - 60_000) } });
         await prisma.user.update({ where: { id: "emp-1" }, data: { name: "Ana", lastLoginAt: new Date() } });
-        await prisma.user.create({
-          data: { id: "emp-2", email: "emp-2@test.local", name: "Mia", role: "EMPLOYEE", status: "INVITED" },
-        });
+        await createMember(TEST_BUSINESS_ID, { id: "emp-2", role: "EMPLOYEE", status: "INVITED" });
+        await prisma.user.update({ where: { id: "emp-2" }, data: { name: "Mia" } });
       });
 
       it("sorts by name (A→Z by default) and by last sign-in, never-signed-in last both ways", async () => {
@@ -120,11 +119,13 @@ describe("Sorting", () => {
           INVITED: 1,
           ACTIVE: 2,
           DISABLED: 0,
+          REMOVED: 0,
         });
         expect((await get("/api/admin/employees/counts?role=EMPLOYEE&search=mi")).body.message).to.deep.equal({
           INVITED: 1,
           ACTIVE: 0,
           DISABLED: 0,
+          REMOVED: 0,
         });
       });
 

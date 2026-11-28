@@ -30,6 +30,8 @@ COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json prisma.config.ts ./
 COPY --chown=node:node prisma ./prisma
+# The logo every email carries inline (src/utils/mailer.ts).
+COPY --chown=node:node assets ./assets
 USER node
 # The host sets PORT (Render: 10000); src/config.ts reads it.
 ENV PORT=10000

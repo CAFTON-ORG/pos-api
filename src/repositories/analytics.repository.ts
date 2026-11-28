@@ -1,4 +1,5 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
 import { Prisma } from "../generated/prisma/client";
 
 /**
@@ -60,7 +61,8 @@ function saleWhere(w: ReportWindow) {
       : Prisma.sql`AND FALSE`
     : Prisma.empty;
   return Prisma.sql`
-    "s"."status" <> 'VOIDED'
+    "s"."businessId" = ${TenantContext.businessId()}
+    AND "s"."status" <> 'VOIDED'
     ${when}
     ${w.cashierId ? Prisma.sql`AND "s"."cashierId" = ${w.cashierId}` : Prisma.empty}
     ${w.locationId ? Prisma.sql`AND "s"."locationId" = ${w.locationId}` : Prisma.empty}

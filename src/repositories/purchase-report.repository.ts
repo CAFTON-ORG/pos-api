@@ -1,9 +1,11 @@
 import prisma from "../utils/prisma";
 import { Prisma } from "../generated/prisma/client";
 import { STORE_TIMEZONE } from "../config";
+import TenantContext from "../utils/tenant-context";
 
 /**
- * Purchasing reports, added up in SQL. Orders count from when they were sent,
+ * Purchasing reports, added up in SQL, for the current business (see
+ * TenantContext). Orders count from when they were sent,
  * receipts from when they were confirmed (accepted goods only), returns from
  * when they went back, invoices by invoice date and payments by payment date;
  * `to` is exclusive. Money is centavos.
@@ -12,6 +14,7 @@ export type PurchaseScope = { locationIds: string[] | null; supplierId?: string;
 export type PurchaseWindow = { from: Date; to: Date };
 
 const num = (v: bigint | number | Prisma.Decimal | null | undefined) => Number(v ?? 0);
+const business = () => TenantContext.businessId();
 
 const inLocations = (column: Prisma.Sql, ids: string[] | null) =>
   ids ? Prisma.sql`AND ${column} IN (${Prisma.join(ids)})` : Prisma.empty;
@@ -28,7 +31,7 @@ const within = (column: Prisma.Sql, w: PurchaseWindow) =>
 function orderedLines(s: PurchaseScope, w: PurchaseWindow) {
   return Prisma.sql`
     FROM "PurchaseOrderItem" "i" JOIN "PurchaseOrder" "o" ON "o"."id" = "i"."purchaseOrderId"
-    WHERE "o"."status" NOT IN ('DRAFT', 'CANCELLED') ${within(Prisma.sql`"o"."orderedAt"`, w)}
+    WHERE "o"."businessId" = ${business()} AND "o"."status" NOT IN ('DRAFT', 'CANCELLED') ${within(Prisma.sql`"o"."orderedAt"`, w)}
     ${inLocations(Prisma.sql`"o"."locationId"`, s.locationIds)} ${forSupplier(Prisma.sql`"o"."supplierId"`, s.supplierId)}
     ${inCategory(Prisma.sql`"i"."variantId"`, s.categoryId)}`;
 }
@@ -37,7 +40,7 @@ function orderedLines(s: PurchaseScope, w: PurchaseWindow) {
 function receivedLines(s: PurchaseScope, w: PurchaseWindow) {
   return Prisma.sql`
     FROM "GoodsReceiptItem" "i" JOIN "GoodsReceipt" "r" ON "r"."id" = "i"."goodsReceiptId"
-    WHERE "r"."status" = 'CONFIRMED' ${within(Prisma.sql`"r"."confirmedAt"`, w)}
+    WHERE "r"."businessId" = ${business()} AND "r"."status" = 'CONFIRMED' ${within(Prisma.sql`"r"."confirmedAt"`, w)}
     ${inLocations(Prisma.sql`"r"."locationId"`, s.locationIds)} ${forSupplier(Prisma.sql`"r"."supplierId"`, s.supplierId)}
     ${inCategory(Prisma.sql`"i"."variantId"`, s.categoryId)}`;
 }
@@ -46,7 +49,7 @@ function receivedLines(s: PurchaseScope, w: PurchaseWindow) {
 function returnedLines(s: PurchaseScope, w: PurchaseWindow) {
   return Prisma.sql`
     FROM "PurchaseReturnItem" "i" JOIN "PurchaseReturn" "pr" ON "pr"."id" = "i"."returnId"
-    WHERE "pr"."status" IN ('SENT', 'SETTLED') ${within(Prisma.sql`"pr"."sentAt"`, w)}
+    WHERE "pr"."businessId" = ${business()} AND "pr"."status" IN ('SENT', 'SETTLED') ${within(Prisma.sql`"pr"."sentAt"`, w)}
     ${inLocations(Prisma.sql`"pr"."locationId"`, s.locationIds)} ${forSupplier(Prisma.sql`"pr"."supplierId"`, s.supplierId)}
     ${inCategory(Prisma.sql`"i"."variantId"`, s.categoryId)}`;
 }
@@ -73,10 +76,10 @@ export default class PurchaseReportRepo {
       // Invoices and payments are the supplier's, not a location's or a category's.
       prisma.$queryRaw<{ count: bigint; value: bigint | null }[]>`
         SELECT COUNT(*) AS "count", SUM("total") AS "value" FROM "SupplierInvoice"
-        WHERE "status" <> 'VOID' ${within(Prisma.sql`"invoiceDate"`, w)} ${forSupplier(Prisma.sql`"supplierId"`, s.supplierId)}`,
+        WHERE "businessId" = ${business()} AND "status" <> 'VOID' ${within(Prisma.sql`"invoiceDate"`, w)} ${forSupplier(Prisma.sql`"supplierId"`, s.supplierId)}`,
       prisma.$queryRaw<{ count: bigint; value: bigint | null }[]>`
         SELECT COUNT(*) AS "count", SUM("amount") AS "value" FROM "SupplierPayment"
-        WHERE "voidedAt" IS NULL ${within(Prisma.sql`"paidAt"`, w)} ${forSupplier(Prisma.sql`"supplierId"`, s.supplierId)}`,
+        WHERE "businessId" = ${business()} AND "voidedAt" IS NULL ${within(Prisma.sql`"paidAt"`, w)} ${forSupplier(Prisma.sql`"supplierId"`, s.supplierId)}`,
     ]);
     const pair = (r: { count: bigint; value: unknown }) => ({ count: num(r.count), value: num(r.value as bigint) });
     return {
@@ -188,7 +191,7 @@ export default class PurchaseReportRepo {
               WHERE "pr"."supplierId" = "sp"."id" AND "pr"."status" = 'SETTLED' AND "pr"."settlement" = 'CREDIT'
                 AND "pr"."invoiceId" IS NULL) AS "credit"
       FROM "SupplierInvoice" "inv" JOIN "Supplier" "sp" ON "sp"."id" = "inv"."supplierId"
-      WHERE "inv"."status" IN ('UNPAID', 'PARTIALLY_PAID') ${forSupplier(Prisma.sql`"inv"."supplierId"`, s.supplierId)}
+      WHERE "inv"."businessId" = ${business()} AND "inv"."status" IN ('UNPAID', 'PARTIALLY_PAID') ${forSupplier(Prisma.sql`"inv"."supplierId"`, s.supplierId)}
       GROUP BY "sp"."id", "sp"."name"
       ORDER BY SUM(${owed}) DESC, "sp"."name"`;
     return rows.map((r) => ({
@@ -243,7 +246,7 @@ export default class PurchaseReportRepo {
     const rows = await prisma.$queryRaw<{ period: string; value: bigint; count: bigint }[]>`
       SELECT ${periodOf(Prisma.sql`"invoiceDate"`, unit)} AS "period", SUM("total") AS "value", COUNT(*) AS "count"
       FROM "SupplierInvoice"
-      WHERE "status" <> 'VOID' ${within(Prisma.sql`"invoiceDate"`, w)} ${forSupplier(Prisma.sql`"supplierId"`, s.supplierId)}
+      WHERE "businessId" = ${business()} AND "status" <> 'VOID' ${within(Prisma.sql`"invoiceDate"`, w)} ${forSupplier(Prisma.sql`"supplierId"`, s.supplierId)}
       GROUP BY 1`;
     return new Map(rows.map((r) => [r.period, { value: num(r.value), count: num(r.count) }]));
   }
@@ -254,7 +257,7 @@ export default class PurchaseReportRepo {
       SELECT ${periodOf(Prisma.sql`"paidAt"`, unit)} AS "period", "method"::text AS "method",
              SUM("amount") AS "amount", COUNT(*) AS "count"
       FROM "SupplierPayment"
-      WHERE "voidedAt" IS NULL ${within(Prisma.sql`"paidAt"`, w)} ${forSupplier(Prisma.sql`"supplierId"`, s.supplierId)}
+      WHERE "businessId" = ${business()} AND "voidedAt" IS NULL ${within(Prisma.sql`"paidAt"`, w)} ${forSupplier(Prisma.sql`"supplierId"`, s.supplierId)}
       GROUP BY 1, 2`;
     return rows.map((r) => ({ period: r.period, method: r.method, amount: num(r.amount), count: num(r.count) }));
   }

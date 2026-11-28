@@ -1,4 +1,5 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
 import PaginationUtil, { Page } from "../utils/pagination.util";
 import { unitFields } from "./unit.repository";
 import { Prisma } from "../generated/prisma/client";
@@ -45,14 +46,15 @@ const IS_OUT = Prisma.sql`${ON_HAND} <= 0`;
 const IS_LOW = Prisma.sql`("v"."lowStockThreshold" IS NOT NULL AND ${ON_HAND} > 0 AND ${ON_HAND} <= "v"."lowStockThreshold")`;
 
 /** Active, tracked variants of active products, with their stock at one location. */
+// The current business's tracked, active variants, with their stock at one of its locations.
 const fromTracked = (locationId: string) => Prisma.sql`
   FROM "ProductVariant" "v"
   JOIN "Product" "p" ON "p"."id" = "v"."productId"
   JOIN "Unit" "u" ON "u"."id" = "v"."unitId"
   LEFT JOIN "Category" "c" ON "c"."id" = "p"."categoryId"
-  LEFT JOIN "StockLocation" "loc" ON "loc"."id" = ${locationId}
+  LEFT JOIN "StockLocation" "loc" ON "loc"."id" = ${locationId} AND "loc"."businessId" = "v"."businessId"
   LEFT JOIN "StockLevel" "sl" ON "sl"."variantId" = "v"."id" AND "sl"."locationId" = "loc"."id"
-  WHERE "v"."trackStock" = true AND "v"."status" = 'ACTIVE' AND "p"."status" = 'ACTIVE'`;
+  WHERE "v"."businessId" = ${TenantContext.businessId()} AND "v"."trackStock" = true AND "v"."status" = 'ACTIVE' AND "p"."status" = 'ACTIVE'`;
 
 function conditions({ search, categoryId, filter }: { search?: string; categoryId?: string; filter: InventoryFilter }) {
   const pattern = search && `%${PaginationUtil.escapeLike(search)}%`;

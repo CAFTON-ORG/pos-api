@@ -1,4 +1,6 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
+import CounterRepo from "./counter.repository";
 import PaginationUtil, { Page } from "../utils/pagination.util";
 import type { Prisma, SupplierPaymentMethod } from "../generated/prisma/client";
 
@@ -34,7 +36,7 @@ export default class SupplierPaymentRepo {
   }
 
   static async lock(db: Db, id: string) {
-    await db.$queryRaw`SELECT "id" FROM "SupplierPayment" WHERE "id" = ${id} FOR UPDATE`;
+    await db.$queryRaw`SELECT "id" FROM "SupplierPayment" WHERE "id" = ${id} AND "businessId" = ${TenantContext.businessId()} FOR UPDATE`;
   }
 
   static async listPaginated(f: PaymentFilters & Page) {
@@ -61,12 +63,14 @@ export default class SupplierPaymentRepo {
 
   static async create(
     db: Db,
-    data: Omit<Prisma.SupplierPaymentUncheckedCreateInput, "allocations"> & {
+    data: Omit<Prisma.SupplierPaymentUncheckedCreateInput, "allocations" | "number"> & {
       allocations: { invoiceId: string; amount: number }[];
     },
   ) {
     const { allocations, ...payment } = data;
-    return db.supplierPayment.create({ data: { ...payment, allocations: { create: allocations } } });
+    return db.supplierPayment.create({
+      data: { ...payment, number: await CounterRepo.next(db, "SUPPLIER_PAYMENT"), allocations: { create: allocations } },
+    });
   }
 
   static async update(db: Db, id: string, data: Prisma.SupplierPaymentUncheckedUpdateInput) {

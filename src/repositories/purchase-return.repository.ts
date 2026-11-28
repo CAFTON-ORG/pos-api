@@ -1,4 +1,6 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
+import CounterRepo from "./counter.repository";
 import PaginationUtil, { Page } from "../utils/pagination.util";
 import type { Prisma, PurchaseReturnReason, PurchaseReturnStatus } from "../generated/prisma/client";
 
@@ -57,7 +59,7 @@ export default class PurchaseReturnRepo {
   }
 
   static async lock(db: Db, id: string) {
-    await db.$queryRaw`SELECT "id" FROM "PurchaseReturn" WHERE "id" = ${id} FOR UPDATE`;
+    await db.$queryRaw`SELECT "id" FROM "PurchaseReturn" WHERE "id" = ${id} AND "businessId" = ${TenantContext.businessId()} FOR UPDATE`;
   }
 
   static async listPaginated(f: ReturnFilters & Page) {
@@ -83,11 +85,19 @@ export default class PurchaseReturnRepo {
     return { items, total };
   }
 
-  static async create(data: Omit<Prisma.PurchaseReturnUncheckedCreateInput, "items"> & { lines: ReturnLine[] }) {
+  static async create(
+    data: Omit<Prisma.PurchaseReturnUncheckedCreateInput, "items" | "number"> & { lines: ReturnLine[] },
+  ) {
     const { lines, ...ret } = data;
-    const created = await prisma.purchaseReturn.create({
-      data: { ...ret, items: { create: lines.map((l, i) => ({ ...l, sortOrder: i })) } },
-    });
+    const created = await prisma.$transaction(async (tx) =>
+      tx.purchaseReturn.create({
+        data: {
+          ...ret,
+          number: await CounterRepo.next(tx, "PURCHASE_RETURN"),
+          items: { create: lines.map((l, i) => ({ ...l, sortOrder: i })) },
+        },
+      }),
+    );
     return (await this.findById(created.id))!;
   }
 

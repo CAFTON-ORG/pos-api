@@ -1,4 +1,5 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
 import PaginationUtil, { Page } from "../utils/pagination.util";
 import type { InvoiceMatchStatus, Prisma, SupplierInvoiceStatus } from "../generated/prisma/client";
 
@@ -70,7 +71,7 @@ export default class SupplierInvoiceRepo {
   /** Holds invoices until the transaction ends, in id order, so concurrent payments queue up. */
   static async lock(db: Db, ids: string[]) {
     for (const id of [...ids].sort()) {
-      await db.$queryRaw`SELECT "id" FROM "SupplierInvoice" WHERE "id" = ${id} FOR UPDATE`;
+      await db.$queryRaw`SELECT "id" FROM "SupplierInvoice" WHERE "id" = ${id} AND "businessId" = ${TenantContext.businessId()} FOR UPDATE`;
     }
   }
 

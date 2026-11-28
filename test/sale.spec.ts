@@ -6,7 +6,7 @@ import app from "../src/app";
 import prisma from "../src/utils/prisma";
 import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
-import { hasTestDatabase, resetCatalog, resetDatabase } from "./db";
+import { hasTestDatabase, resetCatalog, resetDatabase, TEST_TENANT } from "./db";
 import type { Permission, Role } from "../src/generated/prisma/client";
 
 describe("Sales", () => {
@@ -21,7 +21,7 @@ describe("Sales", () => {
   });
 
   const bearer = (userId: string, role: Role, permissions: Permission[] = []) =>
-    `Bearer ${JwtUtil.signAccessToken({ userId, role, permissions })}`;
+    `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId, role, permissions })}`;
   const admin = () => bearer("admin-1", "ADMIN");
   const cashier = () => bearer("emp-1", "EMPLOYEE");
   const otherCashier = () => bearer("emp-2", "EMPLOYEE");

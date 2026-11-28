@@ -1,5 +1,6 @@
 import prisma from "../utils/prisma";
 import type { DefaultReturnDisposition, Prisma } from "../generated/prisma/client";
+import TenantContext from "../utils/tenant-context";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -44,8 +45,8 @@ const PREFERENCES = {
   defaultReturnDisposition: true,
 } as const;
 
-// The store has exactly one profile row.
-const ID = 1;
+// Each business has one profile row: the current business's (see TenantContext).
+const mine = () => ({ businessId: TenantContext.businessId() });
 // The row is created by whichever is saved first, details or setup; a setup saved first needs a name.
 const PLACEHOLDER_NAME = "My Store";
 const include = {
@@ -59,27 +60,27 @@ const include = {
 
 export default class StoreProfileRepo {
   static async find(db: Db = prisma) {
-    return db.storeProfile.findUnique({ where: { id: ID }, include });
+    return db.storeProfile.findUnique({ where: mine(), include });
   }
 
   /** Just the setup: read on every checkout and stock change, so kept small. Null before the row exists. */
   static async findSetup(db: Db = prisma): Promise<StoreSetupFields | null> {
     return db.storeProfile.findUnique({
-      where: { id: ID },
+      where: mine(),
       select: { vatRegistered: true, allowNegativeStock: true },
     });
   }
 
   /** Just the preferences, for the flows that start from them. Null before the row exists. */
   static async findPreferences(db: Db = prisma): Promise<StorePreferenceFields | null> {
-    return db.storeProfile.findUnique({ where: { id: ID }, select: PREFERENCES });
+    return db.storeProfile.findUnique({ where: mine(), select: PREFERENCES });
   }
 
   static async savePreferences(data: Partial<StorePreferenceFields>, updatedById: string) {
     const fields = { ...data, preferencesUpdatedById: updatedById, preferencesUpdatedAt: new Date() };
     return prisma.storeProfile.upsert({
-      where: { id: ID },
-      create: { id: ID, name: PLACEHOLDER_NAME, ...fields },
+      where: mine(),
+      create: { name: PLACEHOLDER_NAME, ...fields },
       update: fields,
       include,
     });
@@ -88,8 +89,8 @@ export default class StoreProfileRepo {
   static async saveDetails(data: StoreProfileFields, updatedById: string) {
     const fields = { ...data, updatedById, detailsUpdatedAt: new Date() };
     return prisma.storeProfile.upsert({
-      where: { id: ID },
-      create: { id: ID, ...fields },
+      where: mine(),
+      create: fields,
       update: fields,
       include,
     });
@@ -98,8 +99,8 @@ export default class StoreProfileRepo {
   static async saveSetup(data: Partial<StoreSetupFields>, updatedById: string) {
     const fields = { ...data, setupUpdatedById: updatedById, setupUpdatedAt: new Date() };
     return prisma.storeProfile.upsert({
-      where: { id: ID },
-      create: { id: ID, name: PLACEHOLDER_NAME, ...fields },
+      where: mine(),
+      create: { name: PLACEHOLDER_NAME, ...fields },
       update: fields,
       include,
     });

@@ -4,30 +4,183 @@
 // Get a free hosted Postgres database in seconds: `npx create-db`
 
 generator client {
-  provider     = "prisma-client"
-  output       = "../src/generated/prisma"
-  moduleFormat = "cjs"
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  moduleFormat    = "cjs"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
   provider = "postgresql"
 }
 
-/// ADMIN: the store owner/manager — manages employees and everything else.
-/// EMPLOYEE: day-to-day staff at the register.
-enum Role {
+// ─── Businesses (tenants) ───────────────────────────────────────────────────
+
+/// ACTIVE: in use. ARCHIVED: deleted by its owner; nobody can work in it any
+/// more, but its rows are kept until a purge job removes them.
+enum BusinessStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+/// What a person is in one business. OWNER: exactly one per business; can do
+/// everything an ADMIN can, plus delete the business and hand it to someone
+/// else. ADMIN: manages employees and everything else. EMPLOYEE: day-to-day
+/// staff, with the [permissions] an admin grants on top.
+enum MembershipRole {
+  OWNER
   ADMIN
   EMPLOYEE
 }
 
-/// INVITED: created by an admin, hasn't set a password or signed in with
-/// Google yet. ACTIVE: can sign in. DISABLED: blocked by an admin; all of
-/// their sessions are revoked. There is no hard delete — sales and other
-/// records keep pointing at the user.
-enum UserStatus {
+/// INVITED: added by an admin, hasn't accepted yet. ACTIVE: can work in the
+/// business. DISABLED: blocked by an admin in this business only; the person
+/// keeps working in their other businesses. REMOVED: no longer part of the
+/// business (removed by an admin, or left); kept because their sales and
+/// other records still point at them, and listed as a former member. An
+/// admin can invite them again.
+enum MembershipStatus {
   INVITED
   ACTIVE
   DISABLED
+  REMOVED
+}
+
+/// A business using the POS: the tenant. Everything a business sells, stocks,
+/// buys and reports on belongs to exactly one business, and nobody sees
+/// another business's records. One person can own or work in many businesses
+/// (see Membership). [slug] is a lowercase, URL-safe form of the name, unique
+/// across businesses. [timezone] is the business's local time, used for
+/// "today", reports and receipts.
+model Business {
+  id        String         @id @default(cuid())
+  name      String
+  slug      String         @unique
+  status    BusinessStatus @default(ACTIVE)
+  timezone  String         @default("Asia/Manila")
+  currency  String         @default("PHP")
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  /// When the owner deleted it (status ARCHIVED). Null while in use.
+  deletedAt DateTime?
+
+  memberships                Membership[]
+  storeProfile               StoreProfile?
+  lastUsedBy                 User[]                      @relation("UserLastBusiness")
+  counters                   BusinessCounter[]
+  sessions                   UserSession[]
+  units                      Unit[]
+  categories                 Category[]
+  products                   Product[]
+  productVariants            ProductVariant[]
+  modifierGroups             ModifierGroup[]
+  modifiers                  Modifier[]
+  productModifierGroups      ProductModifierGroup[]
+  stockLocations             StockLocation[]
+  stockLevels                StockLevel[]
+  stockMovements             StockMovement[]
+  stockTransfers             StockTransfer[]
+  stockTransferItems         StockTransferItem[]
+  purchaseOrders             PurchaseOrder[]
+  purchaseOrderItems         PurchaseOrderItem[]
+  goodsReceipts              GoodsReceipt[]
+  goodsReceiptItems          GoodsReceiptItem[]
+  supplierInvoices           SupplierInvoice[]
+  supplierInvoiceItems       SupplierInvoiceItem[]
+  supplierPayments           SupplierPayment[]
+  supplierPaymentAllocations SupplierPaymentAllocation[]
+  purchaseReturns            PurchaseReturn[]
+  purchaseReturnItems        PurchaseReturnItem[]
+  sales                      Sale[]
+  saleItems                  SaleItem[]
+  saleItemModifiers          SaleItemModifier[]
+  payments                   Payment[]
+  refunds                    Refund[]
+  refundItems                RefundItem[]
+  suppliers                  Supplier[]
+  customers                  Customer[]
+  notifications              Notification[]
+  notificationReads          NotificationRead[]
+  files                      File[]
+}
+
+/// Which numbered document a counter is for.
+enum CounterKind {
+  RECEIPT
+  STOCK_TRANSFER
+  PURCHASE_ORDER
+  GOODS_RECEIPT
+  SUPPLIER_PAYMENT
+  PURCHASE_RETURN
+}
+
+/// The next number for each kind of numbered document, per business:
+/// receipts, purchase orders and the rest count 1, 2, 3… in each business.
+/// Taken in the same transaction as the document (UPDATE … RETURNING locks
+/// the row), so a number is never skipped or used twice (BIR wants receipts
+/// in sequence).
+model BusinessCounter {
+  businessId String
+  kind       CounterKind
+  next       Int         @default(1)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@id([businessId, kind])
+}
+
+/// A person's place in one business: their role, status and permissions
+/// there. A user has one membership per business they belong to, and can be
+/// OWNER of one business and EMPLOYEE of another. Never hard-deleted while
+/// the person has records in the business; removing someone marks it REMOVED.
+model Membership {
+  id           String           @id @default(cuid())
+  userId       String
+  businessId   String
+  role         MembershipRole   @default(EMPLOYEE)
+  status       MembershipStatus @default(INVITED)
+  /// What an admin granted this employee, on top of their role. OWNER and
+  /// ADMIN have all of them implicitly.
+  permissions  Permission[]     @default([])
+  /// When the person last switched into or worked in this business.
+  lastActiveAt DateTime?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  user      User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  business  Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  locations MembershipLocation[]
+
+  @@unique([userId, businessId])
+  /// Exactly one owner: the database refuses a second OWNER in a business.
+  @@unique([businessId], map: "Membership_one_owner_per_business", where: raw("role = 'OWNER'"))
+  @@index([businessId])
+}
+
+/// Which of the business's locations an employee works at. None means the
+/// business's default location only. Owners and admins work everywhere and
+/// have no rows.
+model MembershipLocation {
+  membershipId String
+  locationId   String
+  createdAt    DateTime @default(now())
+
+  membership Membership    @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  location   StockLocation @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@id([membershipId, locationId])
+  @@index([locationId])
+}
+
+// ─── Users ──────────────────────────────────────────────────────────────────
+
+/// What a membership role may do in the access checks: ADMIN manages
+/// employees and everything else (an OWNER is an ADMIN there); EMPLOYEE is
+/// day-to-day staff, with the permissions granted to them. Not stored: see
+/// MembershipRole.
+enum Role {
+  ADMIN
+  EMPLOYEE
 }
 
 /// What an admin can grant an employee, on top of their role. Admins have
@@ -61,21 +214,30 @@ enum AuthProvider {
   GOOGLE
 }
 
-/// There is no self-registration: every User is created by an admin (or the
-/// seed script, for the first admin). [email] is always stored lowercase.
+/// A person: one account per email, across every business. What they can do
+/// in a business lives on their Membership there. Anyone can sign up; an
+/// admin's invite also makes one (without a password until it's accepted).
+/// [email] is always stored lowercase. There is no hard delete: sales and
+/// other records keep pointing at the user.
 model User {
-  id          String       @id @default(cuid())
-  email       String       @unique
-  name        String
-  role        Role         @default(EMPLOYEE)
-  status      UserStatus   @default(INVITED)
-  permissions Permission[] @default([])
-  lastLoginAt DateTime?
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  id              String    @id @default(cuid())
+  email           String    @unique
+  name            String
+  /// When they proved they own [email]: a sign-up code, an invite link, a
+  /// Google sign-in or a password reset. Null for an invited person who
+  /// hasn't accepted yet.
+  emailVerifiedAt DateTime?
+  lastLoginAt     DateTime?
+  /// The business the person lands in after signing in, while they still
+  /// belong to it.
+  lastBusinessId  String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
-  auths    UserAuth[]
-  sessions UserSession[]
+  auths        UserAuth[]
+  sessions     UserSession[]
+  memberships  Membership[]
+  lastBusiness Business?     @relation("UserLastBusiness", fields: [lastBusinessId], references: [id], onDelete: SetNull)
 
   stockMovementsCreated  StockMovement[]    @relation("StockMovementCreatedBy")
   stockMovementsApproved StockMovement[]    @relation("StockMovementApprovedBy")
@@ -86,7 +248,6 @@ model User {
   storeDetailsChanged    StoreProfile[]     @relation("StoreDetailsUpdatedBy")
   storeSetupChanged      StoreProfile[]     @relation("StoreSetupUpdatedBy")
   storePrefsChanged      StoreProfile[]     @relation("StorePreferencesUpdatedBy")
-  locations              UserLocation[]
   customersCreated       Customer[]         @relation("CustomerCreatedBy")
   notificationsCaused    Notification[]     @relation("NotificationActor")
   notificationsRead      NotificationRead[]
@@ -129,6 +290,7 @@ enum FileStatus {
 /// signed for — unknown (null) only for files stored before this table existed.
 model File {
   id           String      @id @default(cuid())
+  businessId   String      @default(dbgenerated("current_setting('app.business_id'::text)"))
   key          String      @unique
   purpose      FilePurpose
   status       FileStatus  @default(PENDING)
@@ -141,8 +303,10 @@ model File {
   uploadedBy User          @relation(fields: [uploadedById], references: [id])
   product    Product?
   storeLogo  StoreProfile?
+  business   Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([status, createdAt])
+  @@index([businessId])
 }
 
 /// One row per way a user can sign in. LOCAL carries [passwordHash]; GOOGLE
@@ -175,9 +339,13 @@ model UserSession {
   replacedAt DateTime?
   userAgent  String?
   ip         String?
+  /// The business the session works in: a refresh issues tokens for it.
+  /// Null for an account that doesn't belong to a business yet.
+  businessId String?
   createdAt  DateTime  @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  business Business? @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([expiresAt])
@@ -244,24 +412,33 @@ enum StockTransferStatus {
 /// How a variant is counted and sold. [precision] is the number of decimal
 /// places a quantity may have: 0 for pc, 3 for kg.
 model Unit {
-  id        String   @id @default(cuid())
-  name      String   @unique
-  symbol    String   @unique
-  precision Int
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id         String   @id @default(cuid())
+  businessId String   @default(dbgenerated("current_setting('app.business_id'::text)"))
+  name       String
+  symbol     String
+  precision  Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   variants ProductVariant[]
+  business Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, name])
+  @@unique([businessId, symbol])
 }
 
 model Category {
-  id        String        @id @default(cuid())
-  name      String        @unique
-  status    CatalogStatus @default(ACTIVE)
-  createdAt DateTime      @default(now())
-  updatedAt DateTime      @updatedAt
+  id         String        @id @default(cuid())
+  businessId String        @default(dbgenerated("current_setting('app.business_id'::text)"))
+  name       String
+  status     CatalogStatus @default(ACTIVE)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
 
   products Product[]
+  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, name])
 }
 
 /// What a customer recognizes ("Iced Coffee"). Price, codes and stock live on
@@ -271,6 +448,7 @@ model Category {
 /// (0 first); null when it isn't one. Archiving a product unpins it.
 model Product {
   id          String        @id @default(cuid())
+  businessId  String        @default(dbgenerated("current_setting('app.business_id'::text)"))
   name        String
   description String?
   categoryId  String?
@@ -284,10 +462,12 @@ model Product {
   imageFile      File?                  @relation(fields: [imageFileId], references: [id], onDelete: SetNull)
   variants       ProductVariant[]
   modifierGroups ProductModifierGroup[]
+  business       Business               @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([categoryId])
   @@index([status, name])
   @@index([pinnedOrder])
+  @@index([businessId])
 }
 
 /// One sellable item. [sku] is always stored uppercase so uniqueness is
@@ -297,11 +477,12 @@ model Product {
 /// out of stock (services, made-to-order items).
 model ProductVariant {
   id                String        @id @default(cuid())
+  businessId        String        @default(dbgenerated("current_setting('app.business_id'::text)"))
   productId         String
   name              String
   unitId            String
-  sku               String?       @unique
-  barcode           String?       @unique
+  sku               String?
+  barcode           String?
   price             Int
   cost              Int?
   trackStock        Boolean       @default(true)
@@ -323,7 +504,10 @@ model ProductVariant {
   returnItems        PurchaseReturnItem[]
   /// Modifiers that use this item's stock (an add-on or ingredient).
   modifiers          Modifier[]
+  business           Business              @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
+  @@unique([businessId, sku])
+  @@unique([businessId, barcode])
   @@index([productId])
 }
 
@@ -332,18 +516,21 @@ model ProductVariant {
 /// its active modifiers (minSelect 0: optional). Admin-managed like the rest
 /// of the catalog; archived, never deleted, because sales keep a copy.
 model ModifierGroup {
-  id        String        @id @default(cuid())
-  name      String
-  minSelect Int           @default(0)
-  maxSelect Int           @default(1)
-  status    CatalogStatus @default(ACTIVE)
-  createdAt DateTime      @default(now())
-  updatedAt DateTime      @updatedAt
+  id         String        @id @default(cuid())
+  businessId String        @default(dbgenerated("current_setting('app.business_id'::text)"))
+  name       String
+  minSelect  Int           @default(0)
+  maxSelect  Int           @default(1)
+  status     CatalogStatus @default(ACTIVE)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
 
   modifiers Modifier[]
   products  ProductModifierGroup[]
+  business  Business               @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([status, name])
+  @@index([businessId])
 }
 
 /// One choice ("Oat milk", "Extra shot"). [priceDelta] is added to the item's
@@ -353,6 +540,7 @@ model ModifierGroup {
 /// of it (in that item's unit) per item sold.
 model Modifier {
   id            String        @id @default(cuid())
+  businessId    String        @default(dbgenerated("current_setting('app.business_id'::text)"))
   groupId       String
   name          String
   priceDelta    Int           @default(0)
@@ -367,22 +555,27 @@ model Modifier {
   group     ModifierGroup      @relation(fields: [groupId], references: [id])
   variant   ProductVariant?    @relation(fields: [variantId], references: [id])
   saleItems SaleItemModifier[]
+  business  Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([groupId])
   @@index([variantId])
+  @@index([businessId])
 }
 
 /// Which modifier groups a product offers, in the order the register asks.
 model ProductModifierGroup {
-  productId String
-  groupId   String
-  sortOrder Int    @default(0)
+  businessId String @default(dbgenerated("current_setting('app.business_id'::text)"))
+  productId  String
+  groupId    String
+  sortOrder  Int    @default(0)
 
-  product Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
-  group   ModifierGroup @relation(fields: [groupId], references: [id])
+  product  Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  group    ModifierGroup @relation(fields: [groupId], references: [id])
+  business Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@id([productId, groupId])
   @@index([groupId])
+  @@index([businessId])
 }
 
 /// STORE: sells (has registers). WAREHOUSE: only keeps stock; checkout there is refused.
@@ -397,43 +590,36 @@ enum LocationType {
 /// others. Archived locations are hidden but kept, because stock movements and
 /// sales point at them; one can only be archived with no stock on hand.
 model StockLocation {
-  id        String        @id @default(cuid())
-  name      String        @unique
+  id         String        @id @default(cuid())
+  businessId String        @default(dbgenerated("current_setting('app.business_id'::text)"))
+  name       String
   /// Short code for lists and documents ("MAIN", "WH1"). Stored uppercase.
-  code      String?       @unique
-  type      LocationType  @default(STORE)
-  address   String?
-  phone     String?
-  status    CatalogStatus @default(ACTIVE)
-  isDefault Boolean       @default(false)
-  createdAt DateTime      @default(now())
-  updatedAt DateTime      @updatedAt
+  code       String?
+  type       LocationType  @default(STORE)
+  address    String?
+  phone      String?
+  status     CatalogStatus @default(ACTIVE)
+  isDefault  Boolean       @default(false)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
 
   stockLevels    StockLevel[]
   stockMovements StockMovement[]
   sales          Sale[]
-  users          UserLocation[]
-  transfersOut   StockTransfer[]  @relation("TransferFrom")
-  transfersIn    StockTransfer[]  @relation("TransferTo")
+  members        MembershipLocation[]
+  transfersOut   StockTransfer[]      @relation("TransferFrom")
+  transfersIn    StockTransfer[]      @relation("TransferTo")
   purchaseOrders PurchaseOrder[]
   goodsReceipts  GoodsReceipt[]
   returns        PurchaseReturn[]
   /// The store receives deliveries here unless told otherwise (Settings).
   receivingFor   StoreProfile[]
-}
+  business       Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
-/// Which locations an employee works at. None means the default location only.
-/// Admins work everywhere and have no rows.
-model UserLocation {
-  userId     String
-  locationId String
-  createdAt  DateTime @default(now())
-
-  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  location StockLocation @relation(fields: [locationId], references: [id], onDelete: Cascade)
-
-  @@id([userId, locationId])
-  @@index([locationId])
+  @@unique([businessId, name])
+  @@unique([businessId, code])
+  /// One default location per business.
+  @@unique([businessId], map: "StockLocation_one_default_per_business", where: raw("\"isDefault\""))
 }
 
 /// What's on hand of one variant at one location. Only ever changed in the
@@ -441,6 +627,7 @@ model UserLocation {
 /// (SELECT ... FOR UPDATE) so concurrent sales and adjustments can't race.
 model StockLevel {
   id         String   @id @default(cuid())
+  businessId String   @default(dbgenerated("current_setting('app.business_id'::text)"))
   variantId  String
   locationId String
   quantity   Decimal  @default(0) @db.Decimal(12, 3)
@@ -448,8 +635,10 @@ model StockLevel {
 
   variant  ProductVariant @relation(fields: [variantId], references: [id])
   location StockLocation  @relation(fields: [locationId], references: [id])
+  business Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@unique([variantId, locationId])
+  @@index([businessId])
 }
 
 /// Append-only ledger of every stock change; never updated or deleted.
@@ -459,6 +648,7 @@ model StockLevel {
 /// [approvedById] is set when an admin overrides the no-negative-stock rule.
 model StockMovement {
   id               String            @id @default(cuid())
+  businessId       String            @default(dbgenerated("current_setting('app.business_id'::text)"))
   variantId        String
   locationId       String
   type             StockMovementType
@@ -490,6 +680,7 @@ model StockMovement {
   transfer       StockTransfer?  @relation(fields: [transferId], references: [id])
   goodsReceipt   GoodsReceipt?   @relation(fields: [goodsReceiptId], references: [id])
   purchaseReturn PurchaseReturn? @relation(fields: [purchaseReturnId], references: [id])
+  business       Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([variantId, createdAt])
   @@index([locationId])
@@ -497,7 +688,7 @@ model StockMovement {
   @@index([transferId])
   @@index([goodsReceiptId])
   @@index([purchaseReturnId])
-  @@index([createdAt])
+  @@index([businessId, createdAt])
   @@index([type, createdAt])
 }
 
@@ -505,7 +696,8 @@ model StockMovement {
 /// business (shown as TR-000123). Lines say what was sent and what arrived.
 model StockTransfer {
   id             String              @id @default(cuid())
-  number         Int                 @unique @default(autoincrement())
+  businessId     String              @default(dbgenerated("current_setting('app.business_id'::text)"))
+  number         Int
   fromLocationId String
   toLocationId   String
   status         StockTransferStatus @default(DRAFT)
@@ -525,7 +717,9 @@ model StockTransfer {
   receivedBy     User?               @relation("TransferReceivedBy", fields: [receivedById], references: [id])
   items          StockTransferItem[]
   stockMovements StockMovement[]
+  business       Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
+  @@unique([businessId, number])
   @@index([status, createdAt])
   @@index([fromLocationId])
   @@index([toLocationId])
@@ -535,6 +729,7 @@ model StockTransfer {
 /// it's less than [quantitySent], [discrepancyReason] says why.
 model StockTransferItem {
   id                String   @id @default(cuid())
+  businessId        String   @default(dbgenerated("current_setting('app.business_id'::text)"))
   transferId        String
   variantId         String
   quantitySent      Decimal  @db.Decimal(12, 3)
@@ -544,8 +739,10 @@ model StockTransferItem {
 
   transfer StockTransfer  @relation(fields: [transferId], references: [id], onDelete: Cascade)
   variant  ProductVariant @relation(fields: [variantId], references: [id])
+  business Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@unique([transferId, variantId])
+  @@index([businessId])
 }
 
 // ─── Purchasing ─────────────────────────────────────────────────────────────
@@ -570,7 +767,8 @@ enum PurchaseOrderStatus {
 /// [subtotal] is the sum of the lines' totals (lines without a cost add nothing).
 model PurchaseOrder {
   id           String              @id @default(cuid())
-  number       Int                 @unique @default(autoincrement())
+  businessId   String              @default(dbgenerated("current_setting('app.business_id'::text)"))
+  number       Int
   supplierId   String
   locationId   String
   status       PurchaseOrderStatus @default(DRAFT)
@@ -593,7 +791,9 @@ model PurchaseOrder {
   closedBy  User?               @relation("PurchaseOrderClosedBy", fields: [closedById], references: [id])
   items     PurchaseOrderItem[]
   receipts  GoodsReceipt[]
+  business  Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
+  @@unique([businessId, number])
   @@index([supplierId, createdAt])
   @@index([status, createdAt])
   @@index([locationId])
@@ -605,6 +805,7 @@ model PurchaseOrder {
 /// (damaged or rejected). Outstanding = ordered − received.
 model PurchaseOrderItem {
   id               String  @id @default(cuid())
+  businessId       String  @default(dbgenerated("current_setting('app.business_id'::text)"))
   purchaseOrderId  String
   variantId        String
   productName      String
@@ -623,9 +824,11 @@ model PurchaseOrderItem {
   variant       ProductVariant        @relation(fields: [variantId], references: [id])
   receiptItems  GoodsReceiptItem[]
   invoiceItems  SupplierInvoiceItem[]
+  business      Business              @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@unique([purchaseOrderId, variantId])
   @@index([variantId])
+  @@index([businessId])
 }
 
 /// DRAFT: being counted at the door; stock hasn't changed. CONFIRMED: accepted
@@ -640,7 +843,8 @@ enum GoodsReceiptStatus {
 /// Confirming adds only accepted quantities to stock at [locationId].
 model GoodsReceipt {
   id              String             @id @default(cuid())
-  number          Int                @unique @default(autoincrement())
+  businessId      String             @default(dbgenerated("current_setting('app.business_id'::text)"))
+  number          Int
   supplierId      String
   purchaseOrderId String?
   locationId      String
@@ -666,7 +870,9 @@ model GoodsReceipt {
   returns        PurchaseReturn[]   @relation("ReturnFromReceipt")
   /// The purchase return this delivery replaces goods for, when it does.
   replacementFor PurchaseReturn?    @relation("ReturnReplacement")
+  business       Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
+  @@unique([businessId, number])
   @@index([supplierId, createdAt])
   @@index([purchaseOrderId])
   @@index([status, createdAt])
@@ -678,6 +884,7 @@ model GoodsReceipt {
 /// unit (from the order line when not given); it updates the item's cost.
 model GoodsReceiptItem {
   id                  String  @id @default(cuid())
+  businessId          String  @default(dbgenerated("current_setting('app.business_id'::text)"))
   goodsReceiptId      String
   variantId           String
   purchaseOrderItemId String?
@@ -694,9 +901,11 @@ model GoodsReceiptItem {
   purchaseOrderItem PurchaseOrderItem?    @relation(fields: [purchaseOrderItemId], references: [id])
   invoiceItems      SupplierInvoiceItem[]
   returnItems       PurchaseReturnItem[]
+  business          Business              @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@unique([goodsReceiptId, variantId])
   @@index([purchaseOrderItemId])
+  @@index([businessId])
 }
 
 /// UNPAID / PARTIALLY_PAID / PAID follow what's been paid and credited against
@@ -720,6 +929,7 @@ enum InvoiceMatchStatus {
 /// amountCredited (credits come from purchase returns).
 model SupplierInvoice {
   id             String                @id @default(cuid())
+  businessId     String                @default(dbgenerated("current_setting('app.business_id'::text)"))
   supplierId     String
   invoiceNo      String
   invoiceDate    DateTime
@@ -744,16 +954,19 @@ model SupplierInvoice {
   items       SupplierInvoiceItem[]
   allocations SupplierPaymentAllocation[]
   credits     PurchaseReturn[]
+  business    Business                    @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@unique([supplierId, invoiceNo])
   @@index([status, dueDate])
   @@index([invoiceDate])
+  @@index([businessId])
 }
 
 /// One billed line, linked to the order line and/or receipt line it's for.
 /// [matchStatus] is null for a line linked to neither.
 model SupplierInvoiceItem {
   id                  String              @id @default(cuid())
+  businessId          String              @default(dbgenerated("current_setting('app.business_id'::text)"))
   invoiceId           String
   variantId           String?
   purchaseOrderItemId String?
@@ -769,8 +982,10 @@ model SupplierInvoiceItem {
   variant           ProductVariant?    @relation(fields: [variantId], references: [id])
   purchaseOrderItem PurchaseOrderItem? @relation(fields: [purchaseOrderItemId], references: [id])
   goodsReceiptItem  GoodsReceiptItem?  @relation(fields: [goodsReceiptItemId], references: [id])
+  business          Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([invoiceId])
+  @@index([businessId])
 }
 
 enum SupplierPaymentMethod {
@@ -785,7 +1000,8 @@ enum SupplierPaymentMethod {
 /// to [amount]). Voided with a reason, which gives the invoices their balance back.
 model SupplierPayment {
   id          String                @id @default(cuid())
-  number      Int                   @unique @default(autoincrement())
+  businessId  String                @default(dbgenerated("current_setting('app.business_id'::text)"))
+  number      Int
   supplierId  String
   paidAt      DateTime
   method      SupplierPaymentMethod
@@ -802,22 +1018,27 @@ model SupplierPayment {
   createdBy   User                        @relation("SupplierPaymentCreatedBy", fields: [createdById], references: [id])
   voidedBy    User?                       @relation("SupplierPaymentVoidedBy", fields: [voidedById], references: [id])
   allocations SupplierPaymentAllocation[]
+  business    Business                    @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
+  @@unique([businessId, number])
   @@index([supplierId, paidAt])
   @@index([paidAt])
 }
 
 model SupplierPaymentAllocation {
-  id        String @id @default(cuid())
-  paymentId String
-  invoiceId String
-  amount    Int
+  id         String @id @default(cuid())
+  businessId String @default(dbgenerated("current_setting('app.business_id'::text)"))
+  paymentId  String
+  invoiceId  String
+  amount     Int
 
-  payment SupplierPayment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
-  invoice SupplierInvoice @relation(fields: [invoiceId], references: [id])
+  payment  SupplierPayment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoice  SupplierInvoice @relation(fields: [invoiceId], references: [id])
+  business Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@unique([paymentId, invoiceId])
   @@index([invoiceId])
+  @@index([businessId])
 }
 
 /// DRAFT: being put together; nothing moved. SENT: handed back to the supplier
@@ -851,7 +1072,8 @@ enum PurchaseReturnReason {
 /// or refunded (centavos), set when it's settled that way.
 model PurchaseReturn {
   id                   String                    @id @default(cuid())
-  number               Int                       @unique @default(autoincrement())
+  businessId           String                    @default(dbgenerated("current_setting('app.business_id'::text)"))
+  number               Int
   supplierId           String
   locationId           String
   goodsReceiptId       String?
@@ -879,7 +1101,9 @@ model PurchaseReturn {
   settledBy          User?                @relation("PurchaseReturnSettledBy", fields: [settledById], references: [id])
   items              PurchaseReturnItem[]
   stockMovements     StockMovement[]
+  business           Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
+  @@unique([businessId, number])
   @@index([supplierId, createdAt])
   @@index([status, createdAt])
   @@index([goodsReceiptId])
@@ -890,6 +1114,7 @@ model PurchaseReturn {
 /// [goodsReceiptItemId] that never entered stock: recorded, nothing moves.
 model PurchaseReturnItem {
   id                 String               @id @default(cuid())
+  businessId         String               @default(dbgenerated("current_setting('app.business_id'::text)"))
   returnId           String
   variantId          String
   goodsReceiptItemId String?
@@ -903,9 +1128,11 @@ model PurchaseReturnItem {
   purchaseReturn   PurchaseReturn    @relation(fields: [returnId], references: [id], onDelete: Cascade)
   variant          ProductVariant    @relation(fields: [variantId], references: [id])
   goodsReceiptItem GoodsReceiptItem? @relation(fields: [goodsReceiptItemId], references: [id])
+  business         Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([returnId])
   @@index([goodsReceiptItemId])
+  @@index([businessId])
 }
 
 // ─── Sales ──────────────────────────────────────────────────────────────────
@@ -943,8 +1170,9 @@ enum SpecialDiscountType {
 /// retried checkout return the first sale instead of charging twice.
 model Sale {
   id                  String               @id @default(cuid())
-  receiptNo           Int                  @unique @default(autoincrement())
-  clientRequestId     String?              @unique
+  businessId          String               @default(dbgenerated("current_setting('app.business_id'::text)"))
+  receiptNo           Int
+  clientRequestId     String?
   status              SaleStatus           @default(COMPLETED)
   cashierId           String
   locationId          String
@@ -978,8 +1206,11 @@ model Sale {
   payments       Payment[]
   refunds        Refund[]
   stockMovements StockMovement[]
+  business       Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
-  @@index([createdAt])
+  @@unique([businessId, receiptNo])
+  @@unique([businessId, clientRequestId])
+  @@index([businessId, createdAt])
   @@index([cashierId, createdAt])
   @@index([locationId, createdAt])
   @@index([customerId, createdAt])
@@ -991,6 +1222,7 @@ model Sale {
 /// [unitCost] include the line's modifiers.
 model SaleItem {
   id               String  @id @default(cuid())
+  businessId       String  @default(dbgenerated("current_setting('app.business_id'::text)"))
   saleId           String
   variantId        String
   productName      String
@@ -1014,15 +1246,18 @@ model SaleItem {
   variant     ProductVariant     @relation(fields: [variantId], references: [id])
   refundItems RefundItem[]
   modifiers   SaleItemModifier[]
+  business    Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([saleId])
   @@index([variantId])
+  @@index([businessId])
 }
 
 /// A modifier chosen on a sale line, copied at checkout (names, price, cost
 /// and the stock it used per item), so catalog changes never rewrite it.
 model SaleItemModifier {
   id            String  @id @default(cuid())
+  businessId    String  @default(dbgenerated("current_setting('app.business_id'::text)"))
   saleItemId    String
   modifierId    String
   groupName     String
@@ -1035,24 +1270,29 @@ model SaleItemModifier {
 
   saleItem SaleItem @relation(fields: [saleItemId], references: [id], onDelete: Cascade)
   modifier Modifier @relation(fields: [modifierId], references: [id])
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([saleItemId])
   @@index([modifierId])
+  @@index([businessId])
 }
 
 /// How the sale was paid; a sale can be split. Only cash may exceed what's
 /// owed — the difference is the sale's change. [reference] is the GCash or
 /// card transaction number.
 model Payment {
-  id        String        @id @default(cuid())
-  saleId    String
-  method    PaymentMethod
-  amount    Int
-  reference String?
+  id         String        @id @default(cuid())
+  businessId String        @default(dbgenerated("current_setting('app.business_id'::text)"))
+  saleId     String
+  method     PaymentMethod
+  amount     Int
+  reference  String?
 
-  sale Sale @relation(fields: [saleId], references: [id])
+  sale     Sale     @relation(fields: [saleId], references: [id])
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([saleId])
+  @@index([businessId])
 }
 
 /// Why a customer brought something back.
@@ -1084,6 +1324,7 @@ enum ReturnDisposition {
 /// Admin only. [reasonCode] says why, [reason] is an optional note.
 model Refund {
   id          String        @id @default(cuid())
+  businessId  String        @default(dbgenerated("current_setting('app.business_id'::text)"))
   saleId      String
   amount      Int
   method      PaymentMethod @default(CASH)
@@ -1096,13 +1337,16 @@ model Refund {
   createdBy      User            @relation(fields: [createdById], references: [id])
   items          RefundItem[]
   stockMovements StockMovement[]
+  business       Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([saleId])
   @@index([createdAt])
+  @@index([businessId])
 }
 
 model RefundItem {
   id          String            @id @default(cuid())
+  businessId  String            @default(dbgenerated("current_setting('app.business_id'::text)"))
   refundId    String
   saleItemId  String
   quantity    Decimal           @db.Decimal(12, 3)
@@ -1111,9 +1355,11 @@ model RefundItem {
 
   refund   Refund   @relation(fields: [refundId], references: [id])
   saleItem SaleItem @relation(fields: [saleItemId], references: [id])
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([refundId])
   @@index([saleItemId])
+  @@index([businessId])
 }
 
 // ─── Suppliers & customers ──────────────────────────────────────────────────
@@ -1125,7 +1371,8 @@ model RefundItem {
 /// how long the store has to pay an invoice (30 = "net 30").
 model Supplier {
   id               String        @id @default(cuid())
-  code             String?       @unique
+  businessId       String        @default(dbgenerated("current_setting('app.business_id'::text)"))
+  code             String?
   name             String
   contactName      String?
   email            String?
@@ -1143,7 +1390,9 @@ model Supplier {
   invoices       SupplierInvoice[]
   payments       SupplierPayment[]
   returns        PurchaseReturn[]
+  business       Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
+  @@unique([businessId, code])
   @@index([status, name])
 }
 
@@ -1154,9 +1403,10 @@ model Supplier {
 /// spaces and dashes removed. Archived, never deleted: sales point at them.
 model Customer {
   id          String        @id @default(cuid())
+  businessId  String        @default(dbgenerated("current_setting('app.business_id'::text)"))
   name        String
-  phone       String?       @unique
-  email       String?       @unique
+  phone       String?
+  email       String?
   address     String?
   tin         String?
   notes       String?
@@ -1165,9 +1415,12 @@ model Customer {
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
-  createdBy User?  @relation("CustomerCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy User?    @relation("CustomerCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   sales     Sale[]
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
+  @@unique([businessId, phone])
+  @@unique([businessId, email])
   @@index([status, name])
 }
 
@@ -1208,6 +1461,7 @@ enum NotificationEntity {
 /// doesn't get it. Read state is per person (NotificationRead).
 model Notification {
   id         String               @id @default(cuid())
+  businessId String               @default(dbgenerated("current_setting('app.business_id'::text)"))
   category   NotificationCategory
   type       NotificationType
   title      String
@@ -1218,29 +1472,34 @@ model Notification {
   actorId    String?
   createdAt  DateTime             @default(now())
 
-  actor User?              @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
-  reads NotificationRead[]
+  actor    User?              @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+  reads    NotificationRead[]
+  business Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([createdAt])
   @@index([category, createdAt])
+  @@index([businessId])
 }
 
 model NotificationRead {
+  businessId     String   @default(dbgenerated("current_setting('app.business_id'::text)"))
   notificationId String
   userId         String
   readAt         DateTime @default(now())
 
   notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@id([notificationId, userId])
   @@index([userId])
+  @@index([businessId])
 }
 
 // ─── Store ──────────────────────────────────────────────────────────────────
 
-/// The store's own details, printed on receipts. One row (id 1); admins edit
-/// it. Until it exists the API falls back to defaults, so nothing breaks
+/// A business's own details, printed on receipts. One row per business; admins
+/// edit it. Until it exists the API falls back to defaults, so nothing breaks
 /// before the seed or an admin fills it in. [receiptHeader] is extra lines
 /// under the address (branch, opening hours); [logoFile] prints above the name.
 ///
@@ -1252,7 +1511,8 @@ model NotificationRead {
 /// only when set. [showZeroRated] keeps the "Zero-Rated Sales" line on VAT
 /// receipts even though the store never has any.
 model StoreProfile {
-  id               Int       @id @default(1)
+  id               Int       @id @default(autoincrement())
+  businessId       String    @unique @default(dbgenerated("current_setting('app.business_id'::text)"))
   name             String
   address          String?
   tin              String?
@@ -1300,6 +1560,7 @@ model StoreProfile {
   preferencesUpdatedAt       DateTime?
   preferencesUpdatedById     String?
 
+  business                 Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
   logoFile                 File?          @relation(fields: [logoFileId], references: [id], onDelete: SetNull)
   updatedBy                User?          @relation("StoreDetailsUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   setupUpdatedBy           User?          @relation("StoreSetupUpdatedBy", fields: [setupUpdatedById], references: [id], onDelete: SetNull)

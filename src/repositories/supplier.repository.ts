@@ -56,7 +56,7 @@ export default class SupplierRepo {
   }
 
   static async findByCode(code: string) {
-    return prisma.supplier.findUnique({ where: { code } });
+    return prisma.supplier.findFirst({ where: { code } });
   }
 
   static async create(data: SupplierInput & { name: string }) {

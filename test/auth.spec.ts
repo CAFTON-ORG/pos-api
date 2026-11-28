@@ -7,6 +7,7 @@ import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
 import durationToMs from "../src/utils/duration.util";
 import { ACCESS_TOKEN_SECRET } from "../src/config";
+import { TEST_TENANT } from "./db";
 
 // These cover the auth guards and request validation, which run before any
 // database work, so they need no Postgres. Redis is replaced with an
@@ -25,7 +26,7 @@ describe("Auth", () => {
   });
 
   const bearer = (role: "ADMIN" | "EMPLOYEE", userId = "user-1") =>
-    `Bearer ${JwtUtil.signAccessToken({ userId, role })}`;
+    `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId, role })}`;
 
   describe("validSession", () => {
     it("rejects a request with no token", async () => {
@@ -168,7 +169,7 @@ describe("Auth", () => {
   describe("tokens", () => {
     it("puts the user id, role and a millisecond issue time in the access token", () => {
       const before = Date.now();
-      const payload = JwtUtil.verifyAccessToken(JwtUtil.signAccessToken({ userId: "u", role: "EMPLOYEE" }));
+      const payload = JwtUtil.verifyAccessToken(JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "u", role: "EMPLOYEE" }));
       expect(payload.userId).to.equal("u");
       expect(payload.role).to.equal("EMPLOYEE");
       expect(payload.issuedAtMs).to.be.within(before, Date.now());

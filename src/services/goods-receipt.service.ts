@@ -76,16 +76,19 @@ export default class GoodsReceiptService {
     }
 
     const lines = await this.parseLines(viewer, input.lines, order);
-    const created = await GoodsReceiptRepo.create(prisma, {
-      supplierId,
-      purchaseOrderId: order?.id ?? null,
-      locationId,
-      receivedAt: input.receivedAt,
-      deliveryRef: input.deliveryRef,
-      notes: input.notes,
-      receivedById: viewer.id,
-      lines,
-    });
+    // In a transaction, so the receipt number is only used if the receipt is saved.
+    const created = await prisma.$transaction((tx) =>
+      GoodsReceiptRepo.create(tx, {
+        supplierId,
+        purchaseOrderId: order?.id ?? null,
+        locationId,
+        receivedAt: input.receivedAt,
+        deliveryRef: input.deliveryRef,
+        notes: input.notes,
+        receivedById: viewer.id,
+        lines,
+      }),
+    );
     return this.get(viewer, created.id);
   }
 

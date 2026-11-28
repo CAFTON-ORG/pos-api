@@ -1,4 +1,6 @@
 import StockLocationRepo, { type LocationInput } from "../repositories/stock-location.repository";
+import MembershipRepo from "../repositories/membership.repository";
+import TenantContext from "../utils/tenant-context";
 import ApiError from "../utils/api-error.util";
 import SettingsService from "./settings.service";
 import type { Page } from "../utils/pagination.util";
@@ -17,7 +19,7 @@ export type LocationViewer = { id: string; isAdmin: boolean; canViewInventory: b
  */
 export type LocationPurpose = "read" | "stock" | "sell";
 
-type LocationWithCount = StockLocation & { _count: { users: number } };
+type LocationWithCount = StockLocation & { _count: { members: number } };
 
 /** Stores and warehouses, and who may use which. */
 export default class LocationService {
@@ -27,7 +29,7 @@ export default class LocationService {
    */
   static async accessibleIds(viewer: LocationViewer): Promise<string[] | "all"> {
     if (viewer.isAdmin) return "all";
-    const assigned = await StockLocationRepo.assignedIds(viewer.id);
+    const assigned = await MembershipRepo.assignedLocationIds(viewer.id, TenantContext.businessId());
     return assigned.length > 0 ? assigned : [(await StockLocationRepo.findDefault()).id];
   }
 
@@ -206,7 +208,7 @@ export default class LocationService {
       status: location.status,
       isDefault: location.isDefault,
       createdAt: location.createdAt,
-      ...(viewer.isAdmin && { staffCount: location._count.users }),
+      ...(viewer.isAdmin && { staffCount: location._count.members }),
       ...(viewer.canViewInventory && { stockedItems: totals?.stockedItems ?? 0 }),
       ...(viewer.canViewCost && viewer.canViewInventory && { stockValue: totals?.stockValue ?? 0 }),
     };

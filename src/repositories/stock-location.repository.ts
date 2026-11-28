@@ -1,4 +1,5 @@
 import prisma from "../utils/prisma";
+import TenantContext from "../utils/tenant-context";
 import PaginationUtil, { Page } from "../utils/pagination.util";
 import { Prisma, type CatalogStatus, type LocationType } from "../generated/prisma/client";
 
@@ -12,7 +13,10 @@ export type LocationInput = {
   phone?: string | null;
 };
 
-const withStaffCount = { _count: { select: { users: true } } };
+// Members assigned to the location (former members aside).
+const withStaffCount = {
+  _count: { select: { members: { where: { membership: { status: { not: "REMOVED" } } } } } },
+} as const;
 
 export default class StockLocationRepo {
   /** The default location: where a sale or stock change goes when none is named. Created by the seed script. */
@@ -32,7 +36,7 @@ export default class StockLocationRepo {
   }
 
   static async findByCode(code: string) {
-    return prisma.stockLocation.findUnique({ where: { code } });
+    return prisma.stockLocation.findFirst({ where: { code } });
   }
 
   /** The default first, then by name. `ids` limits the list to the locations someone works at. */
@@ -76,7 +80,7 @@ export default class StockLocationRepo {
                                ELSE ROUND("sl"."quantity" * "v"."cost") END), 0) AS "value"
       FROM "StockLevel" "sl"
       JOIN "ProductVariant" "v" ON "v"."id" = "sl"."variantId"
-      WHERE "sl"."locationId" IN (${Prisma.join(ids)}) AND "v"."trackStock" = true
+      WHERE "sl"."businessId" = ${TenantContext.businessId()} AND "sl"."locationId" IN (${Prisma.join(ids)}) AND "v"."trackStock" = true
       GROUP BY "sl"."locationId"`;
     return new Map(rows.map((r) => [r.locationId, { stockedItems: Number(r.items), stockValue: Number(r.value) }]));
   }
@@ -102,21 +106,7 @@ export default class StockLocationRepo {
     ]);
   }
 
-  /** The locations an employee was assigned to. Empty means the default location only. */
-  static async assignedIds(userId: string) {
-    const rows = await prisma.userLocation.findMany({ where: { userId }, select: { locationId: true } });
-    return rows.map((r) => r.locationId);
-  }
-
   static async findManyByIds(ids: string[]) {
     return prisma.stockLocation.findMany({ where: { id: { in: ids } } });
-  }
-
-  /** Replaces an employee's assigned locations. */
-  static async setAssigned(userId: string, locationIds: string[]) {
-    await prisma.$transaction([
-      prisma.userLocation.deleteMany({ where: { userId } }),
-      prisma.userLocation.createMany({ data: locationIds.map((locationId) => ({ userId, locationId })) }),
-    ]);
   }
 }

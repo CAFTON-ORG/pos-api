@@ -6,7 +6,7 @@ import prisma from "../src/utils/prisma";
 import RedisUtil from "../src/utils/redis.util";
 import JwtUtil from "../src/utils/jwt.util";
 import StorageUtil from "../src/utils/storage.util";
-import { hasTestDatabase, resetDatabase } from "./db";
+import { hasTestDatabase, resetDatabase, TEST_TENANT } from "./db";
 
 describe("Settings", () => {
   const originalUseConnection = RedisUtil.useConnection;
@@ -19,8 +19,8 @@ describe("Settings", () => {
     RedisUtil.useConnection = originalUseConnection;
   });
 
-  const admin = `Bearer ${JwtUtil.signAccessToken({ userId: "admin-1", role: "ADMIN", permissions: [] })}`;
-  const employee = `Bearer ${JwtUtil.signAccessToken({ userId: "emp-1", role: "EMPLOYEE", permissions: [] })}`;
+  const admin = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "admin-1", role: "ADMIN", permissions: [] })}`;
+  const employee = `Bearer ${JwtUtil.signAccessToken({ ...TEST_TENANT, userId: "emp-1", role: "EMPLOYEE", permissions: [] })}`;
   const saveStore = (body: object, token = admin) =>
     request(app).patch("/api/settings/store").set("Authorization", token).send(body);
   const saveSetup = (body: object, token = admin) =>
