@@ -297,6 +297,11 @@ model User {
   /// and other records point at it, but its email is scrubbed (so the address
   /// can sign up again), its sign-in methods are gone and it is hidden.
   deletedAt       DateTime?
+  /// When they agreed to the Terms of Service and Privacy Policy (the
+  /// sign-up checkbox, or accepting an invite), and to which version
+  /// (TERMS_VERSION). Null for accounts made before the checkbox existed.
+  termsAcceptedAt DateTime?
+  termsVersion    String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 

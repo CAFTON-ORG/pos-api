@@ -89,3 +89,18 @@ export const authLimiter = rateLimit({
   keyGenerator: (req) => `${req.ip}:${String(req.body?.email ?? "").trim().toLowerCase()}`,
   message: { message: "Too many attempts. Try again in a few minutes." },
 });
+
+/**
+ * The public contact form: a few messages an hour from one sender, so it
+ * can't be used to flood Cafton's inbox. Counted by address and IP, like
+ * sign-in (every browser reaches the API through pos-web, so the IP alone
+ * would be one shared bucket).
+ */
+export const contactLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `contact:${req.ip}:${String(req.body?.email ?? "").trim().toLowerCase()}`,
+  message: { message: "You've sent a few messages already. Try again in an hour, or email us." },
+});

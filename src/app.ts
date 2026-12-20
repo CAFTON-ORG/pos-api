@@ -10,7 +10,7 @@ import cors from "cors";
 import { createServer } from "http";
 import { Server } from "socket.io";
 import events from "./events";
-import { authLimiter, businessReportLimiter, generalLimiter } from "./middleware/rate-limit.middleware";
+import { authLimiter, businessReportLimiter, contactLimiter, generalLimiter } from "./middleware/rate-limit.middleware";
 import TenantContext from "./utils/tenant-context";
 
 // Builds the app only. Connecting to Postgres and Redis, the nightly jobs and
@@ -44,6 +44,7 @@ if (!isDev) {
     authLimiter,
   );
   app.use(["/api/reports", "/api/analytics", "/api/sales/export"], businessReportLimiter);
+  app.use("/api/contact", contactLimiter);
 }
 
 // Set up security headers

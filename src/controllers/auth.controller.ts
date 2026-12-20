@@ -9,6 +9,12 @@ const confirmRule = Joi.any().valid(Joi.ref("password")).required().messages({
   "any.only": "Password and confirm password must match.",
 });
 
+/** The sign-up and invite checkbox: "I agree to the Terms of Service and Privacy Policy." */
+const acceptTermsRule = Joi.boolean().valid(true).required().messages({
+  "any.only": "Agree to the Terms of Service and Privacy Policy to continue.",
+  "any.required": "Agree to the Terms of Service and Privacy Policy to continue.",
+});
+
 export const sessionContext = (req: Request): SessionContext => ({ userAgent: req.get("user-agent"), ip: req.ip });
 
 // The refresh token only ever travels in the httpOnly cookie; the body carries
@@ -50,28 +56,33 @@ export default class AuthCtrl {
   }
 
   static async google(req: Request, res: Response) {
-    const { idToken } = req.body ?? {};
+    const { idToken, acceptTerms } = req.body ?? {};
 
-    const { error } = Joi.object({ idToken: Joi.string().required() }).validate({ idToken });
+    // acceptTerms: sent from the sign-up page, where the Terms checkbox is ticked; needed to make a new account.
+    const { error } = Joi.object({ idToken: Joi.string().required(), acceptTerms: Joi.boolean() }).validate({
+      idToken,
+      acceptTerms,
+    });
     if (error) return res.status(400).json({ message: error.message });
 
     try {
-      return sendSession(res, await AuthService.signInWithGoogle(idToken, sessionContext(req)));
+      return sendSession(res, await AuthService.signInWithGoogle(idToken, sessionContext(req), acceptTerms === true));
     } catch (error) {
       return ApiError.send(res, error);
     }
   }
 
   static async acceptInvite(req: Request, res: Response) {
-    const { token, password, confirmPassword } = req.body ?? {};
+    const { token, password, confirmPassword, acceptTerms } = req.body ?? {};
 
     const schema = Joi.object({
       token: Joi.string().required(),
       password: passwordRule.required(),
       confirmPassword: confirmRule,
+      acceptTerms: acceptTermsRule,
     });
 
-    const { error } = schema.validate({ token, password, confirmPassword });
+    const { error } = schema.validate({ token, password, confirmPassword, acceptTerms });
     if (error) return res.status(400).json({ message: error.message });
 
     try {
@@ -97,7 +108,7 @@ export default class AuthCtrl {
 
   /** Sign-up step 2: the code, the name and the password make the account and sign them in. */
   static async finishSignUp(req: Request, res: Response) {
-    const { email, code, name, password, confirmPassword } = req.body ?? {};
+    const { email, code, name, password, confirmPassword, acceptTerms } = req.body ?? {};
     const schema = Joi.object({
       email: Joi.string().email().max(254).required(),
       code: Joi.string()
@@ -107,8 +118,9 @@ export default class AuthCtrl {
       name: Joi.string().trim().min(1).max(100).required(),
       password: passwordRule.required(),
       confirmPassword: confirmRule,
+      acceptTerms: acceptTermsRule,
     });
-    const { error } = schema.validate({ email, code, name, password, confirmPassword });
+    const { error } = schema.validate({ email, code, name, password, confirmPassword, acceptTerms });
     if (error) return res.status(400).json({ message: error.message });
 
     try {

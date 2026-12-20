@@ -46,6 +46,8 @@ export default class UserRepo {
       email: string;
       name: string;
       emailVerifiedAt?: Date | null;
+      termsAcceptedAt?: Date;
+      termsVersion?: string;
       auth?: Prisma.UserAuthCreateWithoutUserInput;
     },
     db: Db = prisma,
@@ -57,7 +59,11 @@ export default class UserRepo {
     });
   }
 
-  static async update(id: string, data: { name?: string; emailVerifiedAt?: Date }, db: Db = prisma) {
+  static async update(
+    id: string,
+    data: { name?: string; emailVerifiedAt?: Date; termsAcceptedAt?: Date; termsVersion?: string },
+    db: Db = prisma,
+  ) {
     return db.user.update({ where: { id }, data, include: withAuths });
   }
 

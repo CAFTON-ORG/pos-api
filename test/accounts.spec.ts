@@ -8,6 +8,7 @@ import RedisKeys from "../src/utils/redis-keys.util";
 import TenantContext from "../src/utils/tenant-context";
 import CounterRepo from "../src/repositories/counter.repository";
 import BusinessService from "../src/services/business.service";
+import { TERMS_VERSION } from "../src/config";
 import { asMember, createMember, hasTestDatabase, resetDatabase, TEST_BUSINESS_ID, type TestMember } from "./db";
 import { lastEmailTo, outbox } from "./mail";
 
@@ -40,6 +41,7 @@ describe("Accounts and businesses", function () {
       name,
       password: PASSWORD,
       confirmPassword: PASSWORD,
+      acceptTerms: true,
     });
     expect(res.status, JSON.stringify(res.body)).to.equal(201);
     return res;
@@ -121,8 +123,28 @@ describe("Accounts and businesses", function () {
         name: "Someone else",
         password: "another password",
         confirmPassword: "another password",
+        acceptTerms: true,
       });
       expect(res.status).to.equal(409);
+    });
+
+    it("needs the Terms checkbox, and records which version was agreed to", async () => {
+      await call(null, "post", "/auth/sign-up", { email: "terms.signup@example.com" });
+      const code = redis.get(RedisKeys.signUpOtp("terms.signup@example.com"))!;
+      const details = { email: "terms.signup@example.com", code, name: "Terms", password: PASSWORD, confirmPassword: PASSWORD };
+
+      for (const acceptTerms of [undefined, false]) {
+        const refused = await call(null, "post", "/auth/sign-up/verify", { ...details, acceptTerms });
+        expect(refused.status).to.equal(400);
+        expect(refused.body.message).to.match(/Terms of Service and Privacy Policy/);
+      }
+      expect(await prisma.user.findUnique({ where: { email: "terms.signup@example.com" } })).to.equal(null);
+
+      const res = await call(null, "post", "/auth/sign-up/verify", { ...details, acceptTerms: true });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      const user = await prisma.user.findUniqueOrThrow({ where: { email: "terms.signup@example.com" } });
+      expect(user.termsAcceptedAt).to.be.instanceOf(Date);
+      expect(user.termsVersion).to.equal(TERMS_VERSION);
     });
 
     it("refuses a wrong code, and stops guessing after five tries", async () => {
@@ -134,6 +156,7 @@ describe("Accounts and businesses", function () {
           name: "Guess",
           password: PASSWORD,
           confirmPassword: PASSWORD,
+          acceptTerms: true,
         });
       for (let i = 0; i < 5; i++) expect((await attempt()).status).to.equal(400);
       expect((await attempt()).status).to.equal(429);
@@ -390,15 +413,25 @@ describe("Accounts and businesses", function () {
       );
       expect(link, "set-password link in the email").to.not.equal(null);
 
+      // Without the Terms checkbox the link isn't used up: it still works once they tick it.
+      const unticked = await call(null, "post", "/auth/invite/accept", {
+        token: link![1],
+        password: PASSWORD,
+        confirmPassword: PASSWORD,
+      });
+      expect(unticked.status).to.equal(400);
+
       const res = await call(null, "post", "/auth/invite/accept", {
         token: link![1],
         password: PASSWORD,
         confirmPassword: PASSWORD,
+        acceptTerms: true,
       });
       expect(res.status, JSON.stringify(res.body)).to.equal(201);
       expect(res.body.message.user.business.id).to.equal(TEST_BUSINESS_ID);
       const user = await prisma.user.findUniqueOrThrow({ where: { email: "brand.new.member@example.com" } });
       expect(user.emailVerifiedAt).to.be.instanceOf(Date);
+      expect(user.termsVersion).to.equal(TERMS_VERSION);
     });
   });
 });

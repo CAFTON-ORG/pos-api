@@ -56,6 +56,19 @@ export const STORE_TIMEZONE = process.env.STORE_TIMEZONE || "Asia/Manila";
 // accepted as theirs, nor the reverse. How long one stays signed in:
 export const PLATFORM_ADMIN_TOKEN_EXPIRY = process.env.PLATFORM_ADMIN_TOKEN_EXPIRY || "12h";
 
+/**
+ * The version of the Terms of Service and Privacy Policy people agree to at
+ * sign-up: the date of the pos-web pages' "Last updated". Recorded with each
+ * agreement (User.termsVersion); change it when the pages change.
+ */
+export const TERMS_VERSION = process.env.TERMS_VERSION || "2026-12-20";
+
+/**
+ * Where messages from pos-web's contact form go, read on each message. Empty:
+ * the form answers that it's unavailable.
+ */
+export const contactEmail = () => (process.env.CONTACT_EMAIL || "").trim();
+
 // Nightly maintenance cron (expired session cleanup — see src/jobs).
 // Disable in tests / one-off scripts with JOBS_ENABLED=false.
 export const JOBS_ENABLED = process.env.JOBS_ENABLED !== "false";

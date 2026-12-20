@@ -173,6 +173,19 @@ export default class EmailTemplates {
     });
   }
 
+  /** A message from pos-web's contact form, to Cafton. Replying answers the person who wrote. */
+  static contactMessage(input: { name: string; email: string; topic: string; message: string }): string {
+    return layout({
+      preheader: `${input.topic} from ${input.name}`,
+      title: input.topic,
+      body: [
+        paragraph(`From <strong>${escapeHtml(input.name)}</strong> (${escapeHtml(input.email)})`, MUTED),
+        paragraph(escapeHtml(input.message).replace(/\r?\n/g, "<br>")),
+        note("Sent from the contact form. Reply to this email to answer them."),
+      ].join("\n"),
+    });
+  }
+
   /** A request for another business was approved: it's ready to use. */
   static businessRequestApproved(name: string, businessName: string, link: string): string {
     return layout({
