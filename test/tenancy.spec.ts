@@ -423,6 +423,7 @@ describe("Businesses are kept apart", function () {
       "/me", // accounts.spec.ts: invitations are the signed-in person's own
       "/admin",
       "/platform", // platform-admin.spec.ts: platform admins only, never a business's token
+      "/contact", // contact.spec.ts: public, touches no business's records
       "/units",
       "/categories",
       "/products",

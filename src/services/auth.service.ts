@@ -16,7 +16,7 @@ import EmailTemplates from "../utils/email-templates.util";
 import { sendEmail } from "../utils/mailer";
 import logger from "../utils/logger";
 import NotificationService from "./notification.service";
-import { ACCESS_TOKEN_EXPIRY, GOOGLE_ALLOWED_HD, REFRESH_TOKEN_EXPIRY, WEB_APP_URL, isDev } from "../config";
+import { ACCESS_TOKEN_EXPIRY, GOOGLE_ALLOWED_HD, REFRESH_TOKEN_EXPIRY, TERMS_VERSION, WEB_APP_URL, isDev } from "../config";
 import type { MembershipRole, Permission, Role, User } from "../generated/prisma/client";
 
 export type SessionContext = { userAgent?: string; ip?: string };
@@ -48,6 +48,11 @@ const INVALID_INVITE = "This invite link is invalid or has expired. Ask an admin
 const INVALID_CODE = "Invalid or expired code.";
 export const ACCOUNT_BLOCKED = "This account has been blocked. Contact Cafton support if you think this is a mistake.";
 export const ACCOUNT_EXISTS = "You already have an account. Sign in, or reset your password if you've forgotten it.";
+export const NO_ACCOUNT_YET =
+  "There is no Cafton POS account for this Google account yet. Create an account first: it takes a minute.";
+
+/** What an agreement to the Terms of Service and Privacy Policy records on the account. */
+const agreedToTerms = () => ({ termsAcceptedAt: new Date(), termsVersion: TERMS_VERSION });
 
 // A rotated refresh token presented again within this window is two requests
 // from the same browser racing to refresh — harmless. Later than this, it's a
@@ -164,7 +169,12 @@ export default class AuthService {
     return this.completeLogin(user, ctx);
   }
 
-  static async signInWithGoogle(idToken: string, ctx: SessionContext): Promise<AuthResult> {
+  /**
+   * Google sign-in. A Google email with no account becomes a new account only
+   * from the sign-up page, where the person ticked the Terms checkbox
+   * (`acceptTerms`); from the sign-in page they're sent to create one.
+   */
+  static async signInWithGoogle(idToken: string, ctx: SessionContext, acceptTerms = false): Promise<AuthResult> {
     let profile: GoogleProfile;
     try {
       profile = await GoogleUtil.verifyIdToken(idToken);
@@ -183,11 +193,13 @@ export default class AuthService {
       const email = this.normalizeEmail(profile.email);
       user = await UserRepo.findByEmail(email);
       if (!user) {
+        if (!acceptTerms) throw new ApiError(403, NO_ACCOUNT_YET);
         // Google proved the email: a new account, with no business yet (pos-api#57).
         user = await UserRepo.create({
           email,
           name: profile.name?.trim() || email.split("@")[0],
           emailVerifiedAt: new Date(),
+          ...agreedToTerms(),
           auth: { provider: "GOOGLE", providerAccountId: profile.googleId },
         });
       } else {
@@ -197,6 +209,7 @@ export default class AuthService {
         const firstSignIn = user.auths.length === 0;
         await UserAuthRepo.create(user.id, { provider: "GOOGLE", providerAccountId: profile.googleId });
         if (!user.emailVerifiedAt) user = await UserRepo.update(user.id, { emailVerifiedAt: new Date() });
+        if (acceptTerms && !user.termsAcceptedAt) user = await UserRepo.update(user.id, agreedToTerms());
         // Invited before they had any way to sign in: Google proved the
         // invited email, so the invites are accepted, as a set-password link would.
         if (firstSignIn) await this.acceptAllInvites(user);
@@ -208,6 +221,7 @@ export default class AuthService {
 
   /** Accepts a set-password invite: the link proves the email, the password makes the account usable. */
   static async acceptInvite(token: string, password: string, ctx: SessionContext): Promise<AuthResult> {
+    // The controller only lets it through with the Terms checkbox ticked.
     const redis = RedisUtil.useConnection();
     const key = RedisKeys.invite(TokenUtil.hash(token));
 
@@ -219,7 +233,7 @@ export default class AuthService {
     if (!membership || membership.status !== "INVITED") throw new ApiError(400, INVALID_INVITE);
 
     await UserAuthRepo.upsertPassword(membership.userId, await PasswordUtil.hash(password));
-    const user = await UserRepo.update(membership.userId, { emailVerifiedAt: new Date() });
+    const user = await UserRepo.update(membership.userId, { emailVerifiedAt: new Date(), ...agreedToTerms() });
     await this.joined(membership);
 
     return this.completeLogin(user, ctx, membership.businessId);
@@ -392,14 +406,16 @@ export default class AuthService {
     const passwordHash = await PasswordUtil.hash(input.password);
     let user = await UserRepo.findByEmail(email);
     if (user && user.auths.length > 0) throw new ApiError(409, ACCOUNT_EXISTS);
+    // The controller only lets it through with the Terms checkbox ticked.
     if (user) {
       await UserAuthRepo.upsertPassword(user.id, passwordHash);
-      user = await UserRepo.update(user.id, { emailVerifiedAt: new Date() });
+      user = await UserRepo.update(user.id, { emailVerifiedAt: new Date(), ...agreedToTerms() });
     } else {
       user = await UserRepo.create({
         email,
         name: input.name.trim(),
         emailVerifiedAt: new Date(),
+        ...agreedToTerms(),
         auth: { provider: "LOCAL", passwordHash },
       });
     }

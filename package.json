@@ -15,6 +15,7 @@
     "db:seed": "ts-node --files prisma/seed.ts",
     "db:seed:demo": "ts-node --files prisma/seed-demo.ts",
     "db:seed:platform-admin": "ts-node --files prisma/seed-platform-admin.ts",
+    "db:seed:user": "ts-node --files prisma/seed-user.ts",
     "prisma:generate": "prisma generate"
   },
   "dependencies": {

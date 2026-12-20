@@ -131,6 +131,8 @@ yarn db:seed
 
 The seed also creates the units of measure, the "Main store" stock location and a starter set of categories (Beverages, Bakery, Grocery, Snacks, Household, Apparel, Hardware). It's safe to re-run: anything that already exists is left alone, including categories an admin renamed or archived.
 
+A ready-to-use web app account (verified, signs in with a password, no business yet): set `SEED_USER_EMAIL` and `SEED_USER_PASSWORD` in `.env`, then run `yarn db:seed:user`. Re-run it after changing the password to change it.
+
 ### Demo data
 
 For development, QA, screenshots and showing the app, `yarn db:seed:demo` fills a database with a working café: **Kapé Kanto**, the landing page's example store, with the same menu, prices and supplier.
