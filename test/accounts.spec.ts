@@ -7,6 +7,7 @@ import RedisUtil from "../src/utils/redis.util";
 import RedisKeys from "../src/utils/redis-keys.util";
 import TenantContext from "../src/utils/tenant-context";
 import CounterRepo from "../src/repositories/counter.repository";
+import BusinessService from "../src/services/business.service";
 import { asMember, createMember, hasTestDatabase, resetDatabase, TEST_BUSINESS_ID, type TestMember } from "./db";
 import { lastEmailTo, outbox } from "./mail";
 
@@ -162,7 +163,13 @@ describe("Accounts and businesses", function () {
     it("lists, and switches between, the person's businesses only", async () => {
       const owner = sessionOf(await signUp("two.biz@example.com"));
       const first = await newBusiness(owner, "First Shop");
-      const second = await newBusiness(first.auth, "Second Shop");
+      // A second business needs a platform admin's approval (platform-admin.spec.ts): made as approving would.
+      const userId = (await call(first.auth, "get", "/auth/me")).body.message.id;
+      const made = await BusinessService.createBusiness(userId, { name: "Second Shop" });
+      const second = {
+        auth: sessionOf(await call(first.auth, "post", `/businesses/${made.id}/switch`)),
+        business: made,
+      };
 
       const mine = (await call(second.auth, "get", "/businesses")).body.message;
       expect(mine.map((b: any) => b.name).sort()).to.deep.equal(["First Shop", "Second Shop"]);

@@ -43,6 +43,11 @@ export default class RedisKeys {
     return `auth:revoked-before:membership:${membershipId}`;
   }
 
+  /** Platform admin tokens issued before the stored time (ms) are rejected: they signed out. */
+  static platformAdminRevokedBefore(adminId: string): string {
+    return `auth:revoked-before:platform-admin:${adminId}`;
+  }
+
   /** The same for everyone working in a business: it was deleted (pos-api#58). */
   static businessRevokedBefore(businessId: string): string {
     return `auth:revoked-before:business:${businessId}`;

@@ -39,7 +39,10 @@ app.use("/api/health", healthRoute);
 
 if (!isDev) {
   app.use(generalLimiter);
-  app.use(["/api/auth/login", "/api/auth/forgot-password", "/api/auth/sign-up"], authLimiter);
+  app.use(
+    ["/api/auth/login", "/api/auth/forgot-password", "/api/auth/sign-up", "/api/platform/auth/login"],
+    authLimiter,
+  );
   app.use(["/api/reports", "/api/analytics", "/api/sales/export"], businessReportLimiter);
 }
 

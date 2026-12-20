@@ -65,6 +65,8 @@ model Business {
   deletedAt DateTime?
 
   memberships                Membership[]
+  /// The approved request this business was made from, if it needed one.
+  request                    BusinessRequest?
   storeProfile               StoreProfile?
   lastUsedBy                 User[]                      @relation("UserLastBusiness")
   counters                   BusinessCounter[]
@@ -102,6 +104,63 @@ model Business {
   notifications              Notification[]
   notificationReads          NotificationRead[]
   files                      File[]
+}
+
+/// PENDING: waiting for a platform admin. APPROVED: the business was made
+/// ([businessId]). REJECTED: refused ([rejectionReason]). CANCELLED: the
+/// person withdrew it while it was pending.
+enum BusinessRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+/// Someone asking to create another business. Everyone may own one business
+/// without asking; past that, POST /businesses records the form here and a
+/// platform admin (pos-admin) approves or rejects it. Approving makes the
+/// business exactly as creating it would have. One pending request per person.
+model BusinessRequest {
+  id              String                @id @default(cuid())
+  userId          String
+  /// The business name asked for (also inside [details]), for lists and search.
+  name            String
+  /// The rest of the create-business form (NewBusiness), applied on approval.
+  details         Json
+  status          BusinessRequestStatus @default(PENDING)
+  /// The business made when it was approved.
+  businessId      String?               @unique
+  decidedById     String?
+  decidedAt       DateTime?
+  rejectionReason String?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  business  Business?      @relation(fields: [businessId], references: [id], onDelete: SetNull)
+  decidedBy PlatformAdmin? @relation(fields: [decidedById], references: [id], onDelete: SetNull)
+
+  /// One pending request per person: the database refuses a second.
+  @@unique([userId], map: "BusinessRequest_one_pending_per_user", where: raw("status = 'PENDING'"))
+  @@index([status, createdAt])
+  @@index([userId])
+}
+
+/// Someone who runs the platform itself (the pos-admin app), not a business:
+/// sees every account and business, blocks or deletes accounts, and decides
+/// business requests. Separate from User on purpose: a platform admin never
+/// signs in to the POS, and a POS account can never become one. Made by
+/// `yarn db:seed:platform-admin`; there is no sign-up.
+model PlatformAdmin {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  decisions BusinessRequest[]
 }
 
 /// Which numbered document a counter is for.
@@ -231,12 +290,20 @@ model User {
   /// The business the person lands in after signing in, while they still
   /// belong to it.
   lastBusinessId  String?
+  /// When a platform admin blocked the account (pos-admin). A blocked person
+  /// can't sign in or refresh anywhere; null while they can.
+  blockedAt       DateTime?
+  /// When a platform admin deleted the account. The row stays because sales
+  /// and other records point at it, but its email is scrubbed (so the address
+  /// can sign up again), its sign-in methods are gone and it is hidden.
+  deletedAt       DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  auths        UserAuth[]
-  sessions     UserSession[]
-  memberships  Membership[]
+  auths            UserAuth[]
+  sessions         UserSession[]
+  memberships      Membership[]
+  businessRequests BusinessRequest[]
   lastBusiness Business?     @relation("UserLastBusiness", fields: [lastBusinessId], references: [id], onDelete: SetNull)
 
   stockMovementsCreated  StockMovement[]    @relation("StockMovementCreatedBy")

@@ -173,6 +173,35 @@ export default class EmailTemplates {
     });
   }
 
+  /** A request for another business was approved: it's ready to use. */
+  static businessRequestApproved(name: string, businessName: string, link: string): string {
+    return layout({
+      preheader: `${businessName} is ready on Cafton POS.`,
+      title: `${businessName} is approved`,
+      body: [
+        paragraph(`Hi ${escapeHtml(name)},`),
+        paragraph(
+          `Your request for <strong>${escapeHtml(businessName)}</strong> was approved. It's ready: switch to it from your businesses.`,
+        ),
+        button("Open my businesses", link),
+      ].join("\n"),
+    });
+  }
+
+  /** A request for another business was turned down, with the reason when one was given. */
+  static businessRequestRejected(name: string, businessName: string, reason: string | null): string {
+    return layout({
+      preheader: `Your request for ${businessName} wasn't approved.`,
+      title: "Business request not approved",
+      body: [
+        paragraph(`Hi ${escapeHtml(name)},`),
+        paragraph(`Your request to create <strong>${escapeHtml(businessName)}</strong> wasn't approved.`),
+        ...(reason ? [paragraph(`Reason: ${escapeHtml(reason)}`, MUTED)] : []),
+        note("Your other businesses aren't affected. Reply to this email if you have questions."),
+      ].join("\n"),
+    });
+  }
+
   static resetPasswordOtp(otp: string): string {
     return layout({
       preheader: `Your code is ${otp}. It expires in 10 minutes.`,

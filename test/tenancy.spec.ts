@@ -422,6 +422,7 @@ describe("Businesses are kept apart", function () {
       "/businesses", // accounts.spec.ts: a business is only listed, switched to or changed by its own members
       "/me", // accounts.spec.ts: invitations are the signed-in person's own
       "/admin",
+      "/platform", // platform-admin.spec.ts: platform admins only, never a business's token
       "/units",
       "/categories",
       "/products",

@@ -51,8 +51,10 @@ export const R2_PUBLIC_BASE_URL = (process.env.R2_PUBLIC_BASE_URL || "").replace
 
 // The store's time zone: what "today" and "8 AM" mean in sales reports.
 export const STORE_TIMEZONE = process.env.STORE_TIMEZONE || "Asia/Manila";
-/** How many businesses one person may own; unset or 0 means no limit (a hook for future plans). */
-export const MAX_BUSINESSES_PER_USER = Number(process.env.MAX_BUSINESSES_PER_USER) || 0;
+// Platform admins (the pos-admin app). Their tokens are signed with a key
+// derived from ACCESS_TOKEN_SECRET (see jwt.util.ts), so a POS token is never
+// accepted as theirs, nor the reverse. How long one stays signed in:
+export const PLATFORM_ADMIN_TOKEN_EXPIRY = process.env.PLATFORM_ADMIN_TOKEN_EXPIRY || "12h";
 
 // Nightly maintenance cron (expired session cleanup — see src/jobs).
 // Disable in tests / one-off scripts with JOBS_ENABLED=false.

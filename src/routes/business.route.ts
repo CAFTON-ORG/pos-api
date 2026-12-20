@@ -9,6 +9,9 @@ const router = express.Router();
 
 router.get("/", validAccountSession, BusinessCtrl.listMine);
 router.post("/", validAccountSession, BusinessCtrl.create);
+// Requests for another business, waiting for a platform admin (pos-admin).
+router.get("/requests", validAccountSession, BusinessCtrl.listRequests);
+router.delete("/requests/:id", validAccountSession, BusinessCtrl.cancelRequest);
 router.post("/:id/switch", validAccountSession, BusinessCtrl.switchTo);
 
 router.patch("/current", validSession, requireRole("ADMIN"), BusinessCtrl.update);
