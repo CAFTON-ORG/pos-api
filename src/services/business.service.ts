@@ -5,10 +5,16 @@ import BusinessRepo from "../repositories/business.repository";
 import MembershipRepo from "../repositories/membership.repository";
 import UserRepo from "../repositories/user.repository";
 import AuthService, { AuthResult, SessionContext } from "./auth.service";
-import { MAX_BUSINESSES_PER_USER } from "../config";
+import BusinessRequestRepo from "../repositories/business-request.repository";
 import type { Prisma } from "../generated/prisma/client";
 
 type Tx = Prisma.TransactionClient;
+
+/**
+ * How many businesses someone may own without asking. Another one needs a
+ * platform admin's approval (a BusinessRequest). Deleted businesses don't count.
+ */
+export const FREE_BUSINESSES_PER_USER = 1;
 
 /** The units every new business starts with; admins add their own. */
 export const STARTER_UNITS = [
@@ -85,20 +91,61 @@ export default class BusinessService {
     }
   }
 
-  /** POST /businesses: the signed-in person makes a business and is switched into it. */
-  static async create(userId: string, input: NewBusiness, ctx: SessionContext): Promise<AuthResult> {
+  /**
+   * POST /businesses. Everyone may own one business without asking: the first
+   * is made at once and the person is switched into it (`created`). Past
+   * that, the form becomes a request a platform admin approves or rejects in
+   * pos-admin (`requested`); approving makes the business exactly as this would.
+   */
+  static async create(
+    userId: string,
+    input: NewBusiness,
+    ctx: SessionContext,
+  ): Promise<{ created: AuthResult } | { requested: Awaited<ReturnType<typeof BusinessRequestRepo.create>> }> {
     const user = await UserRepo.findById(userId);
     if (!user) throw new ApiError(401, "Your session has expired. Please sign in again.");
     if (!user.emailVerifiedAt) throw new ApiError(403, "Confirm your email before creating a business.");
-    if (MAX_BUSINESSES_PER_USER > 0 && (await MembershipRepo.countOwned(userId)) >= MAX_BUSINESSES_PER_USER) {
-      throw new ApiError(403, `You can own up to ${MAX_BUSINESSES_PER_USER} businesses.`);
+
+    if ((await MembershipRepo.countOwned(userId)) < FREE_BUSINESSES_PER_USER) {
+      const business = await this.createBusiness(userId, input);
+      return { created: await AuthService.issueSession(user, ctx, business.id) };
     }
-    const business = await this.createBusiness(userId, input);
-    return AuthService.issueSession(user, ctx, business.id);
+
+    if (await BusinessRequestRepo.hasPending(userId)) {
+      throw new ApiError(409, "You already have a business waiting for approval. Wait for it, or cancel it first.");
+    }
+    try {
+      const request = await BusinessRequestRepo.create({
+        userId,
+        name: input.name.trim(),
+        details: { ...input, name: input.name.trim() },
+      });
+      return { requested: request };
+    } catch (error) {
+      // Two submits at once: the database allows one pending request per person.
+      if ((error as { code?: string }).code === "P2002") {
+        throw new ApiError(409, "You already have a business waiting for approval. Wait for it, or cancel it first.");
+      }
+      throw error;
+    }
   }
 
   static async listMine(userId: string) {
     return MembershipRepo.listMine(userId);
+  }
+
+  /** The person's business requests: waiting, or recently turned down. */
+  static async listMyRequests(userId: string) {
+    return BusinessRequestRepo.listMine(userId);
+  }
+
+  /** Withdraws a request that's still waiting. 404 for anyone else's. */
+  static async cancelRequest(userId: string, requestId: string) {
+    const request = await BusinessRequestRepo.findById(requestId);
+    if (!request || request.userId !== userId) throw new ApiError(404, "Request not found.");
+    if (!(await BusinessRequestRepo.decide(requestId, { status: "CANCELLED" }))) {
+      throw new ApiError(409, "This request was already decided.");
+    }
   }
 
   /** New tokens working in another of the person's businesses. 404 for one they can't work in. */

@@ -564,3 +564,39 @@
 {"level":"info","message":"[server] listening on port 3000","timestamp":"2026-11-28T10:42:44.482Z"}
 {"level":"info","message":"[sign-up] dev-only code for suffappeyeipe-2859@yopmail.com: 727569","timestamp":"2026-11-28T10:43:32.195Z"}
 {"level":"info","message":"[sign-up] dev-only code for qa.modal.1795863785170@example.com: 382900","timestamp":"2026-11-28T11:03:09.314Z"}
+{"level":"info","message":"[server] SIGINT received, shutting down","timestamp":"2026-11-28T11:57:13.429Z"}
+{"level":"info","message":"[server] shut down cleanly","timestamp":"2026-11-28T11:57:13.623Z"}
+{"level":"info","message":"[redis] ready","timestamp":"2026-11-29T09:00:26.142Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-29T09:00:26.360Z"}
+{"level":"info","message":"[server] listening on port 3000","timestamp":"2026-11-29T09:00:26.378Z"}
+{"level":"info","message":"[server] SIGINT received, shutting down","timestamp":"2026-11-29T09:03:34.494Z"}
+{"level":"info","message":"[server] shut down cleanly","timestamp":"2026-11-29T09:03:34.533Z"}
+{"level":"info","message":"[redis] ready","timestamp":"2026-11-29T09:04:00.258Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-11-29T09:04:00.298Z"}
+{"level":"info","message":"[server] listening on port 3000","timestamp":"2026-11-29T09:04:00.302Z"}
+{"level":"info","message":"[sign-up] dev-only code for ana.signup@example.com: 418927","timestamp":"2026-12-20T01:49:25.307Z"}
+{"level":"info","message":"[sign-up] dev-only code for taken.signup@example.com: 136077","timestamp":"2026-12-20T01:49:25.485Z"}
+{"level":"info","message":"[sign-up] dev-only code for free.signup@example.com: 176070","timestamp":"2026-12-20T01:49:25.598Z"}
+{"level":"info","message":"[sign-up] dev-only code for guess.signup@example.com: 577713","timestamp":"2026-12-20T01:49:25.695Z"}
+{"level":"info","message":"[sign-up] dev-only code for maker.biz@example.com: 398603","timestamp":"2026-12-20T01:49:25.748Z"}
+{"level":"info","message":"[sign-up] dev-only code for two.biz@example.com: 005009","timestamp":"2026-12-20T01:49:26.231Z"}
+{"level":"info","message":"[sign-up] dev-only code for giver.biz@example.com: 179730","timestamp":"2026-12-20T01:49:26.701Z"}
+{"level":"info","message":"[sign-up] dev-only code for stayer.biz@example.com: 372532","timestamp":"2026-12-20T01:49:26.964Z"}
+{"level":"info","message":"[sign-up] dev-only code for closer.biz@example.com: 168498","timestamp":"2026-12-20T01:49:27.212Z"}
+{"level":"info","message":"[sign-up] dev-only code for multi.member@example.com: 458547","timestamp":"2026-12-20T01:49:27.508Z"}
+{"level":"info","message":"[sign-up] dev-only code for ana.signup@example.com: 161930","timestamp":"2026-12-20T01:51:35.924Z"}
+{"level":"info","message":"[sign-up] dev-only code for taken.signup@example.com: 761831","timestamp":"2026-12-20T01:51:36.273Z"}
+{"level":"info","message":"[sign-up] dev-only code for free.signup@example.com: 634011","timestamp":"2026-12-20T01:51:36.521Z"}
+{"level":"info","message":"[sign-up] dev-only code for guess.signup@example.com: 335439","timestamp":"2026-12-20T01:51:36.597Z"}
+{"level":"info","message":"[sign-up] dev-only code for maker.biz@example.com: 824670","timestamp":"2026-12-20T01:51:36.639Z"}
+{"level":"info","message":"[sign-up] dev-only code for two.biz@example.com: 369871","timestamp":"2026-12-20T01:51:36.966Z"}
+{"level":"info","message":"[sign-up] dev-only code for giver.biz@example.com: 098088","timestamp":"2026-12-20T01:51:37.626Z"}
+{"level":"info","message":"[sign-up] dev-only code for stayer.biz@example.com: 257818","timestamp":"2026-12-20T01:51:37.965Z"}
+{"level":"info","message":"[sign-up] dev-only code for closer.biz@example.com: 782496","timestamp":"2026-12-20T01:51:38.219Z"}
+{"level":"info","message":"[sign-up] dev-only code for multi.member@example.com: 389445","timestamp":"2026-12-20T01:51:38.499Z"}
+{"level":"info","message":"[sale] #3 customer none → cmxv6xils00a31wu26yg8ogmy by admin-1","timestamp":"2026-12-20T01:52:00.437Z"}
+{"level":"info","message":"[sale] #3 customer cmxv6xils00a31wu26yg8ogmy → none by admin-1","timestamp":"2026-12-20T01:52:00.487Z"}
+{"level":"error","message":"[jobs] could not delete file products/old-0.png: R2 is down","timestamp":"2026-12-20T01:53:01.766Z"}
+{"level":"info","message":"[redis] ready","timestamp":"2026-12-20T02:00:50.730Z"}
+{"level":"info","message":"[jobs] nightly jobs scheduled — 02:00 Asia/Manila","timestamp":"2026-12-20T02:00:50.920Z"}
+{"level":"info","message":"[server] listening on port 3000","timestamp":"2026-12-20T02:00:50.944Z"}

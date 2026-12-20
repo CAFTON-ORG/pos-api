@@ -19,6 +19,8 @@ declare global {
         businessId: string | null;
         membershipId: string | null;
       };
+      /** A signed-in platform admin (pos-admin), on the /api/platform routes only. */
+      platformAdmin?: { id: string };
     }
   }
 }

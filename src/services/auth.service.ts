@@ -46,6 +46,7 @@ const INVALID_REFRESH = "Your session has expired. Please sign in again.";
 const REFRESH_IN_PROGRESS = "Session refresh already in progress.";
 const INVALID_INVITE = "This invite link is invalid or has expired. Ask an admin to send a new one.";
 const INVALID_CODE = "Invalid or expired code.";
+export const ACCOUNT_BLOCKED = "This account has been blocked. Contact Cafton support if you think this is a mistake.";
 export const ACCOUNT_EXISTS = "You already have an account. Sign in, or reset your password if you've forgotten it.";
 
 // A rotated refresh token presented again within this window is two requests
@@ -90,6 +91,10 @@ export default class AuthService {
    * without a business (pos-api#56, #57).
    */
   static async issueSession(user: User, ctx: SessionContext, businessId?: string | null): Promise<AuthResult> {
+    // Every way in (password, Google, sign-up, invite, reset, refresh, switch)
+    // ends here, so a blocked or deleted account is refused in one place.
+    if (user.deletedAt) throw new ApiError(401, INVALID_CREDENTIALS);
+    if (user.blockedAt) throw new ApiError(403, ACCOUNT_BLOCKED);
     const membership = await MembershipRepo.forSession(user.id, businessId ?? user.lastBusinessId);
 
     const accessToken = JwtUtil.signAccessToken({

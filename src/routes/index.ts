@@ -1,6 +1,7 @@
 import express from "express";
 import authRoute from "./auth.route";
 import adminRoute from "./admin.route";
+import platformRoute from "./platform.route";
 import businessRoute from "./business.route";
 import meRoute from "./me.route";
 import { categoryRoute, modifierGroupRoute, productRoute, unitRoute } from "./catalog.route";
@@ -35,6 +36,7 @@ router.use("/auth", authRoute);
 router.use("/businesses", businessRoute);
 router.use("/me", meRoute);
 router.use("/admin", adminRoute);
+router.use("/platform", platformRoute);
 router.use("/units", unitRoute);
 router.use("/categories", categoryRoute);
 router.use("/products", productRoute);

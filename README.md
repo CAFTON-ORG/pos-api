@@ -98,7 +98,7 @@ yarn start
 
 ## Docker image (production)
 
-Production runs the `Dockerfile` (Render, Docker runtime). The image generates the Prisma client, compiles to `dist/` and keeps production dependencies only. That includes the Prisma CLI, so the host's pre-deploy command `npx prisma migrate deploy` runs inside it. Configuration comes from environment variables at runtime; nothing secret is baked in.
+Production runs the `Dockerfile` (Render, Docker runtime). The image generates the Prisma client, compiles to `dist/` and keeps production dependencies only. That includes the Prisma CLI: the container runs `prisma migrate deploy` every time it starts, before the server (Render's free instances have no pre-deploy command). A failed migration stops the server from starting, so Render keeps the previous version. Set `MIGRATE_ON_START=false` once migrations run elsewhere, e.g. a pre-deploy command on a paid instance. Configuration comes from environment variables at runtime; nothing secret is baked in.
 
 Build it and run it against the local `docker compose` services (from the container, the host is `host.docker.internal`):
 

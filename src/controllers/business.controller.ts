@@ -50,17 +50,32 @@ export default class BusinessCtrl {
 
     const blank = (v: string | null | undefined) => (v ? v : null);
     try {
-      return await replaceSession(
-        req,
-        res,
-        () =>
-          BusinessService.create(
-            req.user!.id,
-            { ...value, address: blank(value.address), phone: blank(value.phone), tin: blank(value.tin) },
-            sessionContext(req),
-          ),
-        201,
+      const result = await BusinessService.create(
+        req.user!.id,
+        { ...value, address: blank(value.address), phone: blank(value.phone), tin: blank(value.tin) },
+        sessionContext(req),
       );
+      // Past their first business: sent for a platform admin's approval, and
+      // the session stays as it is.
+      if ("requested" in result) return res.status(202).json({ message: { request: result.requested } });
+      return await replaceSession(req, res, async () => result.created, 201);
+    } catch (error) {
+      return ApiError.send(res, error);
+    }
+  }
+
+  static async listRequests(req: Request, res: Response) {
+    try {
+      return res.json({ message: await BusinessService.listMyRequests(req.user!.id) });
+    } catch (error) {
+      return ApiError.send(res, error);
+    }
+  }
+
+  static async cancelRequest(req: Request, res: Response) {
+    try {
+      await BusinessService.cancelRequest(req.user!.id, req.params.id);
+      return res.json({ message: "Request cancelled." });
     } catch (error) {
       return ApiError.send(res, error);
     }
