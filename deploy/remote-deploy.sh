@@ -8,18 +8,20 @@
 # it prints the API's last log lines and puts the previous files and image back.
 # Never prints the values in .env.
 #
-# Usage: remote-deploy.sh APP_DIR IMAGE REGISTRY_USER API_PORT RUN_DATABASES IMAGE_SOURCE < token
+# Usage: remote-deploy.sh APP_DIR IMAGE REGISTRY_USER API_PORT PROFILES IMAGE_SOURCE < token
+# PROFILES: compose profiles to run beside the API, comma-separated
+# (postgres, redis), or none.
 set -Eeuo pipefail
 
 if [ "$#" -ne 6 ]; then
-  echo "usage: $0 APP_DIR IMAGE REGISTRY_USER API_PORT RUN_DATABASES IMAGE_SOURCE < token" >&2
+  echo "usage: $0 APP_DIR IMAGE REGISTRY_USER API_PORT PROFILES IMAGE_SOURCE < token" >&2
   exit 2
 fi
 app_dir=$1
 image=$2
 registry_user=$3
 api_port=$4
-run_databases=$5
+profiles=$5
 image_source=$6
 incoming="$app_dir/.incoming"
 state_files=(.env db.env compose.env docker-compose.yml)
@@ -62,8 +64,14 @@ DOCKER_CONFIG="$registry_config" docker logout ghcr.io > /dev/null 2>&1 || true
 rm -rf "$registry_config"
 
 compose=(docker compose --env-file compose.env)
-if [ "$run_databases" = true ]; then
-  compose+=(--profile db)
+if [ "$profiles" != none ]; then
+  IFS=, read -ra profile_list <<< "$profiles"
+  for profile in "${profile_list[@]}"; do
+    case "$profile" in
+      postgres | redis) compose+=(--profile "$profile") ;;
+      *) fail "Unknown compose profile: $profile" ;;
+    esac
+  done
 fi
 
 # Keep what's running now, to put back if the new version fails.

@@ -21,6 +21,7 @@
 # production.yml never sends a name that starts with VPS_ to Render, so they
 # stay in GitHub. For a few keys (database, Redis, JOBS_ENABLED), VPS_<NAME>
 # replaces <NAME> on the VPS only, so it can differ from Render's.
+# VPS_RUN_POSTGRES / VPS_RUN_REDIS run those in containers on the VPS.
 name: Deploy to Hostinger VPS
 
 on:
@@ -106,9 +107,10 @@ jobs:
       VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
       VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/opt/pos-api' }}
       VPS_API_PORT: ${{ vars.VPS_API_PORT || '10000' }}
-      # Off by default: "production" also feeds Render, whose DATABASE_URL and
-      # REDIS_HOST point at databases elsewhere.
-      VPS_RUN_DATABASES: ${{ vars.VPS_RUN_DATABASES || 'false' }}
+      # Postgres / Redis in containers on the VPS. Off by default: "production"
+      # also feeds Render, whose DATABASE_URL and REDIS_HOST point elsewhere.
+      VPS_RUN_POSTGRES: ${{ vars.VPS_RUN_POSTGRES || 'false' }}
+      VPS_RUN_REDIS: ${{ vars.VPS_RUN_REDIS || 'false' }}
       IMAGE: ${{ needs.image.outputs.ref }}
     steps:
       - uses: actions/checkout@v5
@@ -129,66 +131,78 @@ jobs:
           [[ "$VPS_SSH_PORT" =~ ^[0-9]+$ ]] || errors+=("VPS_SSH_PORT (variable) isn't a port number")
           [[ "$VPS_API_PORT" =~ ^[0-9]+$ ]] || errors+=("VPS_API_PORT (variable) isn't a port number")
           [[ "$VPS_APP_DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$VPS_APP_DIR" != *..* ]] || errors+=("VPS_APP_DIR (variable) must be an absolute path like /opt/pos-api")
-          [[ "$VPS_RUN_DATABASES" =~ ^(true|false)$ ]] || errors+=("VPS_RUN_DATABASES (variable) must be true or false")
+          [[ "$VPS_RUN_POSTGRES" =~ ^(true|false)$ ]] || errors+=("VPS_RUN_POSTGRES (variable) must be true or false")
+          [[ "$VPS_RUN_REDIS" =~ ^(true|false)$ ]] || errors+=("VPS_RUN_REDIS (variable) must be true or false")
           [[ "$IMAGE" =~ ^[a-z0-9./_:@-]+$ ]] || errors+=("The image reference from the build job looks wrong")
           if [ "${#errors[@]}" -gt 0 ]; then
             for e in "${errors[@]}"; do echo "::error::$e in the production environment."; done
             exit 1
           fi
 
-      # Every key of the VPS's .env, one line each: DOTENV_<NAME> becomes <NAME>.
-      # Each is read from a secret or a variable of that name, whichever is set.
-      # VPS_<NAME>, where given, wins over <NAME> for the VPS only: Render never
-      # gets VPS_ names, so these can differ from Render's (say an external
-      # DATABASE_URL where Render's is internal). Empty ones are left out.
-      # To add a key: a line here, and the API reads it from the environment.
+      # Every key of the VPS's .env, one line each, from the secret or variable
+      # it is in the production environment. Empty ones are left out.
+      # VPS_<NAME>, where set, wins over <NAME> on the VPS only: Render never
+      # gets VPS_ names, so these can differ from Render's (for example
+      # VPS_REDIS_HOST=redis while Render keeps its own REDIS_HOST).
+      # To add a key: a line here and its name in `keys` below.
       - name: Build the .env
         env:
           # Database and Redis
-          DOTENV_DATABASE_URL: ${{ secrets.VPS_DATABASE_URL || vars.VPS_DATABASE_URL || secrets.DATABASE_URL || vars.DATABASE_URL }}
-          DOTENV_REDIS_HOST: ${{ secrets.VPS_REDIS_HOST || vars.VPS_REDIS_HOST || secrets.REDIS_HOST || vars.REDIS_HOST }}
-          DOTENV_REDIS_PORT: ${{ secrets.VPS_REDIS_PORT || vars.VPS_REDIS_PORT || secrets.REDIS_PORT || vars.REDIS_PORT }}
-          DOTENV_REDIS_USERNAME: ${{ secrets.VPS_REDIS_USERNAME || vars.VPS_REDIS_USERNAME || secrets.REDIS_USERNAME || vars.REDIS_USERNAME }}
-          DOTENV_REDIS_PASSWORD: ${{ secrets.VPS_REDIS_PASSWORD || vars.VPS_REDIS_PASSWORD || secrets.REDIS_PASSWORD || vars.REDIS_PASSWORD }}
+          DATABASE_URL: ${{ secrets.VPS_DATABASE_URL || secrets.DATABASE_URL }}
+          REDIS_HOST: ${{ vars.VPS_REDIS_HOST || vars.REDIS_HOST }}
+          REDIS_PORT: ${{ vars.VPS_REDIS_PORT || vars.REDIS_PORT }}
+          REDIS_PASSWORD: ${{ secrets.VPS_REDIS_PASSWORD || secrets.REDIS_PASSWORD }}
           # Auth
-          DOTENV_ACCESS_TOKEN_SECRET: ${{ secrets.ACCESS_TOKEN_SECRET || vars.ACCESS_TOKEN_SECRET }}
-          DOTENV_REFRESH_TOKEN_SECRET: ${{ secrets.REFRESH_TOKEN_SECRET || vars.REFRESH_TOKEN_SECRET }}
-          DOTENV_ACCESS_TOKEN_EXPIRY: ${{ secrets.ACCESS_TOKEN_EXPIRY || vars.ACCESS_TOKEN_EXPIRY }}
-          DOTENV_REFRESH_TOKEN_EXPIRY: ${{ secrets.REFRESH_TOKEN_EXPIRY || vars.REFRESH_TOKEN_EXPIRY }}
-          DOTENV_GOOGLE_CLIENT_IDS: ${{ secrets.GOOGLE_CLIENT_IDS || vars.GOOGLE_CLIENT_IDS }}
-          DOTENV_GOOGLE_ALLOWED_HD: ${{ secrets.GOOGLE_ALLOWED_HD || vars.GOOGLE_ALLOWED_HD }}
-          DOTENV_PLATFORM_ADMIN_TOKEN_EXPIRY: ${{ secrets.PLATFORM_ADMIN_TOKEN_EXPIRY || vars.PLATFORM_ADMIN_TOKEN_EXPIRY }}
+          ACCESS_TOKEN_SECRET: ${{ secrets.ACCESS_TOKEN_SECRET }}
+          REFRESH_TOKEN_SECRET: ${{ secrets.REFRESH_TOKEN_SECRET }}
+          ACCESS_TOKEN_EXPIRY: ${{ vars.ACCESS_TOKEN_EXPIRY }}
+          REFRESH_TOKEN_EXPIRY: ${{ vars.REFRESH_TOKEN_EXPIRY }}
+          GOOGLE_CLIENT_IDS: ${{ vars.GOOGLE_CLIENT_IDS }}
           # Web app
-          DOTENV_CORS_ORIGIN: ${{ secrets.CORS_ORIGIN || vars.CORS_ORIGIN }}
-          DOTENV_WEB_APP_URL: ${{ secrets.WEB_APP_URL || vars.WEB_APP_URL }}
+          CORS_ORIGIN: ${{ vars.CORS_ORIGIN }}
+          WEB_APP_URL: ${{ vars.WEB_APP_URL }}
           # Mailer
-          DOTENV_MAILER_TRANSPORT_HOST: ${{ secrets.MAILER_TRANSPORT_HOST || vars.MAILER_TRANSPORT_HOST }}
-          DOTENV_MAILER_TRANSPORT_PORT: ${{ secrets.MAILER_TRANSPORT_PORT || vars.MAILER_TRANSPORT_PORT }}
-          DOTENV_MAILER_TRANSPORT_SECURE: ${{ secrets.MAILER_TRANSPORT_SECURE || vars.MAILER_TRANSPORT_SECURE }}
-          DOTENV_MAILER_EMAIL: ${{ secrets.MAILER_EMAIL || vars.MAILER_EMAIL }}
-          DOTENV_MAILER_PASSWORD: ${{ secrets.MAILER_PASSWORD || vars.MAILER_PASSWORD }}
-          DOTENV_MAILER_FROM_NAME: ${{ secrets.MAILER_FROM_NAME || vars.MAILER_FROM_NAME }}
-          DOTENV_CONTACT_EMAIL: ${{ secrets.CONTACT_EMAIL || vars.CONTACT_EMAIL }}
+          MAILER_TRANSPORT_HOST: ${{ vars.MAILER_TRANSPORT_HOST }}
+          MAILER_TRANSPORT_PORT: ${{ vars.MAILER_TRANSPORT_PORT }}
+          MAILER_TRANSPORT_SECURE: ${{ vars.MAILER_TRANSPORT_SECURE }}
+          MAILER_EMAIL: ${{ vars.MAILER_EMAIL }}
+          MAILER_PASSWORD: ${{ secrets.MAILER_PASSWORD }}
+          CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL }}
           # Product images (Cloudflare R2)
-          DOTENV_R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID || vars.R2_ACCOUNT_ID }}
-          DOTENV_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID || vars.R2_ACCESS_KEY_ID }}
-          DOTENV_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY || vars.R2_SECRET_ACCESS_KEY }}
-          DOTENV_R2_BUCKET: ${{ secrets.R2_BUCKET || vars.R2_BUCKET }}
-          DOTENV_R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL || vars.R2_PUBLIC_BASE_URL }}
-          DOTENV_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT || vars.R2_ENDPOINT }}
-          # Jobs, time zones, terms, migrations
-          DOTENV_JOBS_ENABLED: ${{ secrets.VPS_JOBS_ENABLED || vars.VPS_JOBS_ENABLED || secrets.JOBS_ENABLED || vars.JOBS_ENABLED }}
-          DOTENV_JOBS_TIMEZONE: ${{ secrets.JOBS_TIMEZONE || vars.JOBS_TIMEZONE }}
-          DOTENV_STORE_TIMEZONE: ${{ secrets.STORE_TIMEZONE || vars.STORE_TIMEZONE }}
-          DOTENV_TERMS_VERSION: ${{ secrets.TERMS_VERSION || vars.TERMS_VERSION }}
-          DOTENV_MIGRATE_ON_START: ${{ secrets.MIGRATE_ON_START || vars.MIGRATE_ON_START }}
-          # Only for Postgres on the VPS (VPS_RUN_DATABASES=true); also written to db.env
-          DOTENV_POSTGRES_USER: ${{ secrets.VPS_POSTGRES_USER || vars.VPS_POSTGRES_USER }}
-          DOTENV_POSTGRES_PASSWORD: ${{ secrets.VPS_POSTGRES_PASSWORD || vars.VPS_POSTGRES_PASSWORD }}
-          DOTENV_POSTGRES_DB: ${{ secrets.VPS_POSTGRES_DB || vars.VPS_POSTGRES_DB }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL }}
+          # Optional, not in production yet: the API's defaults apply until you add them
+          REDIS_USERNAME: ${{ vars.VPS_REDIS_USERNAME || vars.REDIS_USERNAME }}
+          GOOGLE_ALLOWED_HD: ${{ vars.GOOGLE_ALLOWED_HD }}
+          PLATFORM_ADMIN_TOKEN_EXPIRY: ${{ vars.PLATFORM_ADMIN_TOKEN_EXPIRY }}
+          MAILER_FROM_NAME: ${{ vars.MAILER_FROM_NAME }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          JOBS_ENABLED: ${{ vars.VPS_JOBS_ENABLED || vars.JOBS_ENABLED }}
+          JOBS_TIMEZONE: ${{ vars.JOBS_TIMEZONE }}
+          STORE_TIMEZONE: ${{ vars.STORE_TIMEZONE }}
+          TERMS_VERSION: ${{ vars.TERMS_VERSION }}
+          MIGRATE_ON_START: ${{ vars.MIGRATE_ON_START }}
+          # Postgres on the VPS only (VPS_RUN_POSTGRES=true); also written to db.env
+          POSTGRES_USER: ${{ vars.VPS_POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.VPS_POSTGRES_PASSWORD }}
+          POSTGRES_DB: ${{ vars.VPS_POSTGRES_DB }}
         run: |
           set -euo pipefail
           umask 077
+          # The names above, in the same order.
+          keys=(
+            DATABASE_URL REDIS_HOST REDIS_PORT REDIS_PASSWORD ACCESS_TOKEN_SECRET
+            REFRESH_TOKEN_SECRET ACCESS_TOKEN_EXPIRY REFRESH_TOKEN_EXPIRY GOOGLE_CLIENT_IDS
+            CORS_ORIGIN WEB_APP_URL MAILER_TRANSPORT_HOST MAILER_TRANSPORT_PORT
+            MAILER_TRANSPORT_SECURE MAILER_EMAIL MAILER_PASSWORD CONTACT_EMAIL R2_ACCOUNT_ID
+            R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET R2_PUBLIC_BASE_URL REDIS_USERNAME
+            GOOGLE_ALLOWED_HD PLATFORM_ADMIN_TOKEN_EXPIRY MAILER_FROM_NAME R2_ENDPOINT JOBS_ENABLED
+            JOBS_TIMEZONE STORE_TIMEZONE TERMS_VERSION MIGRATE_ON_START POSTGRES_USER
+            POSTGRES_PASSWORD POSTGRES_DB
+          )
           mkdir -p "$RUNNER_TEMP/deploy"
           env_file="$RUNNER_TEMP/deploy/.env"
           db_file="$RUNNER_TEMP/deploy/db.env"
@@ -199,18 +213,21 @@ jobs:
           written=()
           declare -A have=()
           local_keys=()
-          for var in $(compgen -e | grep '^DOTENV_' | sort); do
-            key=${var#DOTENV_}
-            value=${!var}
-            [ -n "$value" ] || continue
-            # The Redis on the VPS has no password; Render's would break its sign-in.
-            if [ "$VPS_RUN_DATABASES" = true ] && [[ "$key" == REDIS_PASSWORD || "$key" == REDIS_USERNAME ]]; then
+          for key in "${keys[@]}"; do
+            if [ -z "${!key+set}" ]; then
+              errors+=("$key is in keys but has no line in the step's env")
               continue
             fi
+            value=${!key}
+            [ -n "$value" ] || continue
+            # The Redis on the VPS has no password; Render's would break its sign-in.
+            if [ "$VPS_RUN_REDIS" = true ] && [[ "$key" == REDIS_PASSWORD || "$key" == REDIS_USERNAME ]]; then
+              continue
+            fi
+            have[$key]=1
             # .env is read as raw KEY=value lines: one line per value.
             if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
               errors+=("$key has a line break in its value, which .env can't hold")
-              have[$key]=1
               continue
             fi
             # Inside the container, localhost is the container itself.
@@ -222,14 +239,13 @@ jobs:
               printf '%s=%s\n' "$key" "$value" >> "$db_file"
             fi
             written+=("$key")
-            have[$key]=1
           done
 
           if [ "${#local_keys[@]}" -gt 0 ]; then
             errors+=("These point at localhost, which can't be right inside the container: ${local_keys[*]}. Use postgres / redis (the services on the VPS) or a real host name")
           fi
           required=(DATABASE_URL REDIS_HOST ACCESS_TOKEN_SECRET REFRESH_TOKEN_SECRET CORS_ORIGIN)
-          if [ "$VPS_RUN_DATABASES" = true ]; then required+=(POSTGRES_PASSWORD); fi
+          if [ "$VPS_RUN_POSTGRES" = true ]; then required+=(POSTGRES_PASSWORD); fi
           for key in "${required[@]}"; do
             if [ -z "${have[$key]-}" ]; then
               hint=$key
@@ -237,6 +253,9 @@ jobs:
               errors+=("$hint is missing from the production environment")
             fi
           done
+          if [ "$VPS_RUN_REDIS" = true ] && [ "${REDIS_HOST:-}" != redis ]; then
+            echo "::warning::VPS_RUN_REDIS is true but REDIS_HOST for the VPS isn't redis. Set the variable VPS_REDIS_HOST to redis to use the Redis on the VPS."
+          fi
 
           if [ "${#errors[@]}" -gt 0 ]; then
             for e in "${errors[@]}"; do echo "::error::$e."; done
@@ -291,10 +310,14 @@ jobs:
         run: |
           set -euo pipefail
           registry_user=$(printf '%s' "$GITHUB_ACTOR" | tr -cd 'A-Za-z0-9-')
+          profiles=none
+          if [ "$VPS_RUN_POSTGRES" = true ] && [ "$VPS_RUN_REDIS" = true ]; then profiles=postgres,redis
+          elif [ "$VPS_RUN_POSTGRES" = true ]; then profiles=postgres
+          elif [ "$VPS_RUN_REDIS" = true ]; then profiles=redis; fi
           # Expanding on the runner is intended: the values were checked in "Check the setup".
           # shellcheck disable=SC2029
           printf '%s' "$REGISTRY_TOKEN" | ssh vps \
-            "bash '$VPS_APP_DIR/.incoming/remote-deploy.sh' '$VPS_APP_DIR' '$IMAGE' '${registry_user:-github-actions}' '$VPS_API_PORT' '$VPS_RUN_DATABASES' '$IMAGE_SOURCE'"
+            "bash '$VPS_APP_DIR/.incoming/remote-deploy.sh' '$VPS_APP_DIR' '$IMAGE' '${registry_user:-github-actions}' '$VPS_API_PORT' '$profiles' '$IMAGE_SOURCE'"
 
       - name: Clean up
         if: always()
