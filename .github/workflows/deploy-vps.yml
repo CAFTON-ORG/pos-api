@@ -1,0 +1,303 @@
+# CI, then CD to the Hostinger VPS. On every push to main (or by hand: Actions →
+# "Deploy to Hostinger VPS" → Run workflow):
+#   1. CI: the jobs in ci.yml (type-check, migrations, tests, Docker build).
+#   2. Image: only if CI passed, builds the Dockerfile and pushes it to
+#      ghcr.io/<owner>/pos-api, tagged sha-<commit> (and latest on main).
+#   3. Deploy: writes .env on the VPS from the GitHub environment
+#      "production", then runs deploy/remote-deploy.sh there over SSH, which
+#      pulls that exact image, starts it with deploy/docker-compose.yml and waits
+#      for /api/health. If it doesn't become healthy, the previous version is put
+#      back and this run fails.
+#
+# Set up once: see docs/deploy-hostinger.md (the VPS, the SSH key and every
+# secret and variable this reads).
+#
+# What goes into .env: the keys listed one by one in the "Build the .env" step,
+# each from the secret or variable of that name. Nothing else in the
+# environment is sent. Values are never printed, only names.
+#
+# The VPS's own settings (VPS_SSH_KEY, VPS_HOST…) live in "production" too.
+# They only set up the connection and the containers; none goes into .env.
+# VPS_RUN_REDIS runs Redis in a container on the VPS. The database is Supabase.
+name: Deploy to Hostinger VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  image:
+    name: Build and push the image
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ref: ${{ steps.name.outputs.image }}:sha-${{ github.sha }}@${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # ghcr.io wants the name in lowercase; the owner here is CAFTON-ORG.
+      - name: Image name
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Adds org.opencontainers.image.source, which links the package to this
+      # repository, so this repository's GITHUB_TOKEN can pull it on the VPS.
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=sha,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      # Hostinger VPS plans are x86_64. The cache is shared with ci.yml's build.
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to the VPS
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      # The VPS pulls the image with this job's token.
+      packages: read
+    # One deploy at a time; a newer one waits instead of cutting this one off.
+    concurrency:
+      group: deploy-vps
+      cancel-in-progress: false
+    env:
+      VPS_HOST: ${{ vars.VPS_HOST }}
+      VPS_USER: ${{ vars.VPS_USER }}
+      VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
+      VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/opt/pos-api' }}
+      VPS_API_PORT: ${{ vars.VPS_API_PORT || '10000' }}
+      # Redis in a container on the VPS. Off by default, for a REDIS_HOST elsewhere.
+      VPS_RUN_REDIS: ${{ vars.VPS_RUN_REDIS || 'false' }}
+      IMAGE: ${{ needs.image.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: deploy
+
+      - name: Check the setup
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ vars.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          errors=()
+          [ -n "$VPS_SSH_KEY" ] || errors+=("VPS_SSH_KEY (secret) is missing")
+          [ -n "$VPS_SSH_KNOWN_HOSTS" ] || errors+=("VPS_SSH_KNOWN_HOSTS (variable) is missing")
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || errors+=("VPS_HOST (variable) is missing or isn't a host name or IP address")
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || errors+=("VPS_USER (variable) is missing or isn't a Linux user name")
+          [[ "$VPS_SSH_PORT" =~ ^[0-9]+$ ]] || errors+=("VPS_SSH_PORT (variable) isn't a port number")
+          [[ "$VPS_API_PORT" =~ ^[0-9]+$ ]] || errors+=("VPS_API_PORT (variable) isn't a port number")
+          [[ "$VPS_APP_DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$VPS_APP_DIR" != *..* ]] || errors+=("VPS_APP_DIR (variable) must be an absolute path like /opt/pos-api")
+          [[ "$VPS_RUN_REDIS" =~ ^(true|false)$ ]] || errors+=("VPS_RUN_REDIS (variable) must be true or false")
+          [[ "$IMAGE" =~ ^[a-z0-9./_:@-]+$ ]] || errors+=("The image reference from the build job looks wrong")
+          if [ "${#errors[@]}" -gt 0 ]; then
+            for e in "${errors[@]}"; do echo "::error::$e in the production environment."; done
+            exit 1
+          fi
+
+      # Every key of the VPS's .env, one line each, from the secret or variable
+      # it is in the production environment. Empty ones are left out.
+      # To add a key: a line here and its name in `keys` below.
+      - name: Build the .env
+        env:
+          # Database and Redis
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REDIS_HOST: ${{ vars.REDIS_HOST }}
+          REDIS_PORT: ${{ vars.REDIS_PORT }}
+          REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD }}
+          # Auth
+          ACCESS_TOKEN_SECRET: ${{ secrets.ACCESS_TOKEN_SECRET }}
+          REFRESH_TOKEN_SECRET: ${{ secrets.REFRESH_TOKEN_SECRET }}
+          ACCESS_TOKEN_EXPIRY: ${{ vars.ACCESS_TOKEN_EXPIRY }}
+          REFRESH_TOKEN_EXPIRY: ${{ vars.REFRESH_TOKEN_EXPIRY }}
+          GOOGLE_CLIENT_IDS: ${{ vars.GOOGLE_CLIENT_IDS }}
+          # Web app
+          CORS_ORIGIN: ${{ vars.CORS_ORIGIN }}
+          WEB_APP_URL: ${{ vars.WEB_APP_URL }}
+          # Mailer
+          MAILER_TRANSPORT_HOST: ${{ vars.MAILER_TRANSPORT_HOST }}
+          MAILER_TRANSPORT_PORT: ${{ vars.MAILER_TRANSPORT_PORT }}
+          MAILER_TRANSPORT_SECURE: ${{ vars.MAILER_TRANSPORT_SECURE }}
+          MAILER_EMAIL: ${{ vars.MAILER_EMAIL }}
+          MAILER_PASSWORD: ${{ secrets.MAILER_PASSWORD }}
+          CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL }}
+          # Product images (Cloudflare R2)
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL }}
+          # Optional, not in production yet: the API's defaults apply until you add them
+          REDIS_USERNAME: ${{ vars.REDIS_USERNAME }}
+          GOOGLE_ALLOWED_HD: ${{ vars.GOOGLE_ALLOWED_HD }}
+          PLATFORM_ADMIN_TOKEN_EXPIRY: ${{ vars.PLATFORM_ADMIN_TOKEN_EXPIRY }}
+          MAILER_FROM_NAME: ${{ vars.MAILER_FROM_NAME }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          JOBS_ENABLED: ${{ vars.JOBS_ENABLED }}
+          JOBS_TIMEZONE: ${{ vars.JOBS_TIMEZONE }}
+          STORE_TIMEZONE: ${{ vars.STORE_TIMEZONE }}
+          TERMS_VERSION: ${{ vars.TERMS_VERSION }}
+          MIGRATE_ON_START: ${{ vars.MIGRATE_ON_START }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # The names above, in the same order.
+          keys=(
+            DATABASE_URL REDIS_HOST REDIS_PORT REDIS_PASSWORD ACCESS_TOKEN_SECRET
+            REFRESH_TOKEN_SECRET ACCESS_TOKEN_EXPIRY REFRESH_TOKEN_EXPIRY GOOGLE_CLIENT_IDS
+            CORS_ORIGIN WEB_APP_URL MAILER_TRANSPORT_HOST MAILER_TRANSPORT_PORT
+            MAILER_TRANSPORT_SECURE MAILER_EMAIL MAILER_PASSWORD CONTACT_EMAIL R2_ACCOUNT_ID
+            R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET R2_PUBLIC_BASE_URL REDIS_USERNAME
+            GOOGLE_ALLOWED_HD PLATFORM_ADMIN_TOKEN_EXPIRY MAILER_FROM_NAME R2_ENDPOINT JOBS_ENABLED
+            JOBS_TIMEZONE STORE_TIMEZONE TERMS_VERSION MIGRATE_ON_START
+          )
+          mkdir -p "$RUNNER_TEMP/deploy"
+          env_file="$RUNNER_TEMP/deploy/.env"
+          redis_file="$RUNNER_TEMP/deploy/redis.env"
+          : > "$env_file"
+          : > "$redis_file"
+
+          errors=()
+          written=()
+          declare -A have=()
+          local_keys=()
+          for key in "${keys[@]}"; do
+            if [ -z "${!key+set}" ]; then
+              errors+=("$key is in keys but has no line in the step's env")
+              continue
+            fi
+            value=${!key}
+            [ -n "$value" ] || continue
+            have[$key]=1
+            # .env is read as raw KEY=value lines: one line per value.
+            if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+              errors+=("$key has a line break in its value, which .env can't hold")
+              continue
+            fi
+            # Inside the container, localhost is the container itself.
+            if [[ "$value" == *localhost* || "$value" == *127.0.0.1* ]]; then
+              local_keys+=("$key")
+            fi
+            printf '%s=%s\n' "$key" "$value" >> "$env_file"
+            # The Redis on the VPS takes the same password (see docker-compose.yml).
+            if [ "$key" = REDIS_PASSWORD ]; then
+              printf '%s=%s\n' "$key" "$value" >> "$redis_file"
+            fi
+            written+=("$key")
+          done
+
+          if [ "${#local_keys[@]}" -gt 0 ]; then
+            errors+=("These point at localhost, which can't be right inside the container: ${local_keys[*]}. Use redis (the service on the VPS) or a real host name")
+          fi
+          required=(DATABASE_URL REDIS_HOST ACCESS_TOKEN_SECRET REFRESH_TOKEN_SECRET CORS_ORIGIN)
+          for key in "${required[@]}"; do
+            if [ -z "${have[$key]-}" ]; then
+              errors+=("$key is missing from the production environment")
+            fi
+          done
+          if [ "$VPS_RUN_REDIS" = true ] && [ "${REDIS_HOST:-}" != redis ]; then
+            echo "::warning::VPS_RUN_REDIS is true but REDIS_HOST isn't redis, so the API won't use the Redis on the VPS."
+          fi
+
+          if [ "${#errors[@]}" -gt 0 ]; then
+            for e in "${errors[@]}"; do echo "::error::$e."; done
+            rm -f "$env_file" "$redis_file"
+            exit 1
+          fi
+
+          echo "${#written[@]} variables go into .env on the VPS:"
+          printf '  %s\n' "${written[@]}"
+
+      - name: Set up SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ vars.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Pinned host keys: no ssh-keyscan here, so a server pretending to be the VPS is refused.
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts_vps
+          cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName $VPS_HOST
+            User $VPS_USER
+            Port $VPS_SSH_PORT
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            UserKnownHostsFile ~/.ssh/known_hosts_vps
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 20
+            ServerAliveInterval 15
+          EOF
+          chmod 600 ~/.ssh/config
+          ssh vps true
+
+      - name: Upload the files
+        run: |
+          set -euo pipefail
+          # Expanding on the runner is intended: the values were checked above.
+          # shellcheck disable=SC2029
+          ssh vps "install -d -m 700 '$VPS_APP_DIR/.incoming'"
+          scp -q deploy/docker-compose.yml deploy/remote-deploy.sh \
+            "$RUNNER_TEMP/deploy/.env" "$RUNNER_TEMP/deploy/redis.env" \
+            "vps:$VPS_APP_DIR/.incoming/"
+
+      - name: Deploy
+        env:
+          # Lets the VPS pull this one image; it expires when the job ends.
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          registry_user=$(printf '%s' "$GITHUB_ACTOR" | tr -cd 'A-Za-z0-9-')
+          profiles=none
+          if [ "$VPS_RUN_REDIS" = true ]; then profiles=redis; fi
+          # Expanding on the runner is intended: the values were checked in "Check the setup".
+          # shellcheck disable=SC2029
+          printf '%s' "$REGISTRY_TOKEN" | ssh vps \
+            "bash '$VPS_APP_DIR/.incoming/remote-deploy.sh' '$VPS_APP_DIR' '$IMAGE' '${registry_user:-github-actions}' '$VPS_API_PORT' '$profiles' '$IMAGE_SOURCE'"
+
+      - name: Clean up
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/deploy" ~/.ssh/deploy_key ~/.ssh/config ~/.ssh/known_hosts_vps
