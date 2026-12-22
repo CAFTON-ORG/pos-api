@@ -4,7 +4,7 @@
 
 1. **CI**: the jobs in `ci.yml` (type-check, migrations, tests, Docker build). Nothing deploys unless they pass.
 2. **Image**: builds the `Dockerfile` and pushes it to `ghcr.io/cafton-org/pos-api`, tagged `sha-<commit>` (and `latest` on `main`).
-3. **Deploy** (GitHub environment `production`, the same one `production.yml` sends to Render):
+3. **Deploy** (GitHub environment `production`):
    - builds `.env` from the environment's secrets and variables, without printing any value;
    - copies `.env`, `deploy/docker-compose.yml` and `deploy/remote-deploy.sh` to the VPS over SSH;
    - the script pulls that exact image (with the job's own short-lived token), starts it with Docker Compose and waits for `GET /api/health`;
@@ -198,15 +198,15 @@ The seed scripts (`yarn db:seed` and the others) need dev dependencies, which th
 
 ### Environment `production`
 
-The deploy reads the same environment as `production.yml` (Settings → Environments → `production`), so the API's env vars are kept in one place for Render and the VPS.
+The deploy reads the `production` environment (Settings → Environments → `production`), which already holds the API's env vars.
 
 What keeps the two apart:
 
-- `production.yml` never sends a name that starts with `VPS_` to Render, so the SSH key and the other VPS settings stay in GitHub.
+- Nothing copies the `VPS_` settings anywhere else, so the SSH key and the other VPS settings stay in GitHub.
 - The workflow lists each key it writes to `.env` by name (step "Build the .env" in `deploy-vps.yml`), so nothing else in `production` reaches the VPS.
 - For the database, Redis and `JOBS_ENABLED` keys, `VPS_<NAME>` wins over `<NAME>` on the VPS, so it can differ from Render's. The Postgres settings for the VPS are `VPS_POSTGRES_*` only.
 
-One thing this can't separate: any workflow that uses `production` could read every secret in it. The VPS deploy only reads the names it lists, and `production.yml` hands `VPS_SSH_KEY` to nothing, but anyone who can change a workflow on a branch that's allowed to deploy could change that. A deployment branch rule limiting `production` to `main` keeps that to reviewed code.
+One thing this can't separate: any workflow that uses `production` could read every secret in it. The VPS deploy only reads the names it lists, but anyone who can change a workflow on a branch that's allowed to deploy could change that. A deployment branch rule limiting `production` to `main` keeps that to reviewed code.
 
 Recommended under "Deployment branches and tags": only `main`.
 
@@ -226,8 +226,6 @@ Recommended under "Deployment branches and tags": only `main`.
 | `VPS_DATABASE_URL`, `VPS_REDIS_PASSWORD` | secret | no | Used on the VPS in place of the same name without `VPS_` |
 | `VPS_REDIS_HOST`, `VPS_REDIS_PORT`, `VPS_REDIS_USERNAME`, `VPS_JOBS_ENABLED` | variable | no | Same |
 | `VPS_POSTGRES_PASSWORD` (secret), `VPS_POSTGRES_USER`, `VPS_POSTGRES_DB` (variables) | | with `VPS_RUN_POSTGRES=true` | Postgres on the VPS |
-
-None of the `VPS_` names go to Render.
 
 ### The API's env vars (go into `.env`)
 
@@ -280,9 +278,9 @@ docker compose --env-file compose.env --profile redis logs -f api # the API's lo
 docker compose --env-file compose.env --profile redis restart api
 ```
 
-- **Change an env var**: change it in the `production` environment, then run this workflow again (and `production.yml` for Render). Editing `.env` on the VPS by hand lasts only until the next deploy.
+- **Change an env var**: change it in the `production` environment, then run this workflow again. Editing `.env` on the VPS by hand lasts only until the next deploy.
 - **Go back to an earlier version**: open that commit's run of this workflow and re-run its "Deploy to the VPS" job; it deploys the image that run built.
 
 ## While Render is still running
 
-`ci.yml`, `production.yml` and Render's own auto-deploy keep working as before, so a push to `main` deploys to both until you turn Render's auto-deploy off. While both share one database, both run migrations against it on deploy (harmless: the second is a no-op), and both run the nightly jobs, so set `VPS_JOBS_ENABLED=false` on one of them until Render is switched off. With Redis on the VPS, Render and the VPS don't share invites, reset codes or sign-out markers, so keep pos-web pointed at one of them. If the VPS runs its own Postgres, the two have separate data: which one people use depends on the API URL pos-web points at. Each push to `main` also runs CI twice (once in CI, once as the first stage here).
+Render's own auto-deploy (set in Render's dashboard, not in this repo) keeps working, so a push to `main` deploys to both until you turn it off. Render's env vars no longer come from GitHub: they stay as last copied, and any change to them is made in Render's dashboard. While both share one database, both run migrations against it on deploy (harmless: the second is a no-op), and both run the nightly jobs, so set `VPS_JOBS_ENABLED=false` on one of them until Render is switched off. With Redis on the VPS, Render and the VPS don't share invites, reset codes or sign-out markers, so keep pos-web pointed at one of them. If the VPS runs its own Postgres, the two have separate data: which one people use depends on the API URL pos-web points at. Each push to `main` also runs CI twice (once in CI, once as the first stage here).

@@ -4,8 +4,7 @@
 #   2. Image: only if CI passed, builds the Dockerfile and pushes it to
 #      ghcr.io/<owner>/pos-api, tagged sha-<commit> (and latest on main).
 #   3. Deploy: writes .env on the VPS from the GitHub environment
-#      "production" (the same one production.yml sends to Render), then runs
-#      deploy/remote-deploy.sh there over SSH, which
+#      "production", then runs deploy/remote-deploy.sh there over SSH, which
 #      pulls that exact image, starts it with deploy/docker-compose.yml and waits
 #      for /api/health. If it doesn't become healthy, the previous version is put
 #      back and this run fails.
@@ -18,8 +17,7 @@
 # environment is sent. Values are never printed, only names.
 #
 # The VPS's own settings (VPS_SSH_KEY, VPS_HOST…) live in "production" too.
-# production.yml never sends a name that starts with VPS_ to Render, so they
-# stay in GitHub. For a few keys (database, Redis, JOBS_ENABLED), VPS_<NAME>
+# Nothing copies them anywhere else, so they stay in GitHub. For a few keys (database, Redis, JOBS_ENABLED), VPS_<NAME>
 # replaces <NAME> on the VPS only, so it can differ from Render's.
 # VPS_RUN_POSTGRES / VPS_RUN_REDIS run those in containers on the VPS.
 name: Deploy to Hostinger VPS
