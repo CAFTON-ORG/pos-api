@@ -1,0 +1,247 @@
+# CI, then CD to the Hostinger VPS. On every push to main (or by hand: Actions →
+# "Deploy to Hostinger VPS" → Run workflow):
+#   1. CI: the jobs in ci.yml (type-check, migrations, tests, Docker build).
+#   2. Image: only if CI passed, builds the Dockerfile and pushes it to
+#      ghcr.io/<owner>/pos-api, tagged sha-<commit> (and latest on main).
+#   3. Deploy: writes .env on the VPS from the GitHub environment
+#      "production-vps", then runs deploy/remote-deploy.sh there over SSH, which
+#      pulls that exact image, starts it with deploy/docker-compose.yml and waits
+#      for /api/health. If it doesn't become healthy, the previous version is put
+#      back and this run fails.
+#
+# Set up once: see docs/deploy-hostinger.md (the VPS, the SSH key and every
+# secret and variable this reads).
+#
+# What goes into .env: every secret and variable the deploy job can see, except
+# names that start with VPS_, RENDER_ or ACTIONS_, GITHUB_TOKEN, and anything
+# listed in VPS_ENV_EXCLUDE. That includes repository and organization secrets
+# and variables, not only the environment's: list any that aren't for the API in
+# VPS_ENV_EXCLUDE. Values are never printed, only names.
+name: Deploy to Hostinger VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  image:
+    name: Build and push the image
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ref: ${{ steps.name.outputs.image }}:sha-${{ github.sha }}@${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # ghcr.io wants the name in lowercase; the owner here is CAFTON-ORG.
+      - name: Image name
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Adds org.opencontainers.image.source, which links the package to this
+      # repository, so this repository's GITHUB_TOKEN can pull it on the VPS.
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=sha,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      # Hostinger VPS plans are x86_64. The cache is shared with ci.yml's build.
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to the VPS
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production-vps
+    permissions:
+      contents: read
+      # The VPS pulls the image with this job's token.
+      packages: read
+    # One deploy at a time; a newer one waits instead of cutting this one off.
+    concurrency:
+      group: deploy-vps
+      cancel-in-progress: false
+    env:
+      VPS_HOST: ${{ vars.VPS_HOST }}
+      VPS_USER: ${{ vars.VPS_USER }}
+      VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
+      VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/opt/pos-api' }}
+      VPS_API_PORT: ${{ vars.VPS_API_PORT || '10000' }}
+      VPS_RUN_DATABASES: ${{ vars.VPS_RUN_DATABASES || 'true' }}
+      IMAGE: ${{ needs.image.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: deploy
+
+      - name: Check the setup
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ vars.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          errors=()
+          [ -n "$VPS_SSH_KEY" ] || errors+=("VPS_SSH_KEY (secret) is missing")
+          [ -n "$VPS_SSH_KNOWN_HOSTS" ] || errors+=("VPS_SSH_KNOWN_HOSTS (variable) is missing")
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || errors+=("VPS_HOST (variable) is missing or isn't a host name or IP address")
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || errors+=("VPS_USER (variable) is missing or isn't a Linux user name")
+          [[ "$VPS_SSH_PORT" =~ ^[0-9]+$ ]] || errors+=("VPS_SSH_PORT (variable) isn't a port number")
+          [[ "$VPS_API_PORT" =~ ^[0-9]+$ ]] || errors+=("VPS_API_PORT (variable) isn't a port number")
+          [[ "$VPS_APP_DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$VPS_APP_DIR" != *..* ]] || errors+=("VPS_APP_DIR (variable) must be an absolute path like /opt/pos-api")
+          [[ "$VPS_RUN_DATABASES" =~ ^(true|false)$ ]] || errors+=("VPS_RUN_DATABASES (variable) must be true or false")
+          [[ "$IMAGE" =~ ^[a-z0-9./_:@-]+$ ]] || errors+=("The image reference from the build job looks wrong")
+          if [ "${#errors[@]}" -gt 0 ]; then
+            for e in "${errors[@]}"; do echo "::error::$e in the production-vps environment."; done
+            exit 1
+          fi
+
+      - name: Build the .env
+        env:
+          ALL_SECRETS: ${{ toJSON(secrets) }}
+          ALL_VARS: ${{ toJSON(vars) }}
+          EXCLUDE: ${{ vars.VPS_ENV_EXCLUDE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/deploy"
+          list="$RUNNER_TEMP/deploy/env-vars.json"
+          jq -n '
+            def names: split(",") | map(gsub("\\s"; "") | ascii_upcase) | map(select(length > 0));
+            (["GITHUB_TOKEN"] + ($ENV.EXCLUDE // "" | names)) as $skip
+            | def kept(source): with_entries(.key |= ascii_upcase
+                  | select(.key as $k | ($skip | index($k) | not)
+                      and ($k | test("^(VPS_|RENDER_|ACTIONS_)") | not)))
+                | to_entries | map({key, value: (.value | tostring), source: source});
+            (($ENV.ALL_SECRETS | fromjson | kept("secret")) + ($ENV.ALL_VARS | fromjson | kept("variable")))
+            | (group_by(.key) | map(select(length > 1) | .[0].key)) as $both
+            | if ($both | length) > 0
+              then error("Set as both a secret and a variable: \($both | join(", "))")
+              else sort_by(.key) end
+          ' > "$list"
+
+          fail=false
+          names_where() { jq -r "map(select($1) | .key) | join(\", \")" "$list"; }
+
+          bad=$(names_where '.key | test("^[A-Z_][A-Z0-9_]*$") | not')
+          if [ -n "$bad" ]; then echo "::error::Not valid env var names: $bad"; fail=true; fi
+
+          # .env is read as raw KEY=value lines: one line per value.
+          multiline=$(names_where '.value | test("[\r\n]")')
+          if [ -n "$multiline" ]; then echo "::error::These have a line break in their value, which .env can't hold: $multiline"; fail=true; fi
+
+          # Inside the container, localhost is the container itself.
+          local_keys=$(names_where '.value | test("localhost|127\\.0\\.0\\.1")')
+          if [ -n "$local_keys" ]; then
+            echo "::error::These point at localhost, which can't be right inside the container: $local_keys. Use postgres / redis (the services on the VPS) or a real host name."
+            fail=true
+          fi
+
+          required=(DATABASE_URL REDIS_HOST ACCESS_TOKEN_SECRET REFRESH_TOKEN_SECRET CORS_ORIGIN)
+          if [ "$VPS_RUN_DATABASES" = true ]; then required+=(POSTGRES_PASSWORD); fi
+          for key in "${required[@]}"; do
+            if ! jq -e --arg k "$key" 'any(.key == $k and (.value | length) > 0)' "$list" > /dev/null; then
+              echo "::error::$key is missing from the production-vps environment."
+              fail=true
+            fi
+          done
+
+          if jq -e 'any(.key == "PORT")' "$list" > /dev/null; then
+            echo "::warning::PORT is ignored: the container always listens on 10000. Set VPS_API_PORT to change the port on the VPS."
+          fi
+
+          if [ "$fail" = true ]; then rm -f "$list"; exit 1; fi
+
+          jq -r '.[] | "\(.key)=\(.value)"' "$list" > "$RUNNER_TEMP/deploy/.env"
+          jq -r '.[] | select(.key | startswith("POSTGRES_")) | "\(.key)=\(.value)"' "$list" > "$RUNNER_TEMP/deploy/db.env"
+
+          echo "$(jq length "$list") variables go into .env on the VPS:"
+          jq -r '.[] | "  \(.key)  (\(.source))"' "$list"
+          rm -f "$list"
+
+      - name: Set up SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ vars.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Pinned host keys: no ssh-keyscan here, so a server pretending to be the VPS is refused.
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts_vps
+          cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName $VPS_HOST
+            User $VPS_USER
+            Port $VPS_SSH_PORT
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            UserKnownHostsFile ~/.ssh/known_hosts_vps
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 20
+            ServerAliveInterval 15
+          EOF
+          chmod 600 ~/.ssh/config
+          ssh vps true
+
+      - name: Upload the files
+        run: |
+          set -euo pipefail
+          # Expanding on the runner is intended: the values were checked above.
+          # shellcheck disable=SC2029
+          ssh vps "install -d -m 700 '$VPS_APP_DIR/.incoming'"
+          scp -q deploy/docker-compose.yml deploy/remote-deploy.sh \
+            "$RUNNER_TEMP/deploy/.env" "$RUNNER_TEMP/deploy/db.env" "vps:$VPS_APP_DIR/.incoming/"
+
+      - name: Deploy
+        env:
+          # Lets the VPS pull this one image; it expires when the job ends.
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          registry_user=$(printf '%s' "$GITHUB_ACTOR" | tr -cd 'A-Za-z0-9-')
+          # Expanding on the runner is intended: the values were checked in "Check the setup".
+          # shellcheck disable=SC2029
+          printf '%s' "$REGISTRY_TOKEN" | ssh vps \
+            "bash '$VPS_APP_DIR/.incoming/remote-deploy.sh' '$VPS_APP_DIR' '$IMAGE' '${registry_user:-github-actions}' '$VPS_API_PORT' '$VPS_RUN_DATABASES' '$IMAGE_SOURCE'"
+
+      - name: Clean up
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/deploy" ~/.ssh/deploy_key ~/.ssh/config ~/.ssh/known_hosts_vps

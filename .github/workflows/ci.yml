@@ -1,6 +1,7 @@
 # Checks every PR and every push to main. Render deploys main only after these
 # pass (Auto-Deploy: "After CI Checks Pass"), so a broken build fails here,
-# not in a deploy.
+# not in a deploy. deploy-vps.yml also runs these same jobs first (workflow_call)
+# and deploys to the Hostinger VPS only when they pass.
 #
 # No lint step: the repo has no ESLint config yet, and `yarn lint` runs with
 # --fix, which CI must never do (#21).
@@ -10,13 +11,16 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
 # A newer push to the same PR or branch cancels the run still going.
+# github.workflow is the caller's name when deploy-vps.yml calls this, so its
+# CI run and this workflow's own run on the same push never cancel each other.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
