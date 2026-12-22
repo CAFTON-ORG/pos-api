@@ -3,6 +3,7 @@
 # every deploy, next to the files it writes there:
 #   .env         every env var from the GitHub environment "production" (mode 600)
 #   db.env       only its POSTGRES_* vars, for the postgres service (mode 600)
+#   redis.env    only REDIS_PASSWORD, for the redis service (mode 600)
 #   compose.env  API_IMAGE (the image just built) and API_HOST_PORT
 # Run it by hand from VPS_APP_DIR with the same files:
 #   docker compose --env-file compose.env --profile redis ps
@@ -79,13 +80,27 @@ services:
     profiles: [redis]
     image: redis:8-alpine
     restart: unless-stopped
-    # Append-only file, so invites and reset codes survive a restart.
-    command: ["redis-server", "--appendonly", "yes"]
+    env_file:
+      - path: redis.env
+        format: raw
+    # Append-only file, so invites and reset codes survive a restart. With
+    # REDIS_PASSWORD set, it's required (the API sends it); the config goes in on
+    # stdin so the password doesn't show in the process list.
+    command:
+      - sh
+      - -c
+      - |
+        exec redis-server - <<EOF
+        appendonly yes
+        $${REDIS_PASSWORD:+requirepass $$REDIS_PASSWORD}
+        EOF
     volumes:
       - redis_data:/data
     # Not published: only the api service reaches it (host "redis", port 6379).
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test:
+        - CMD-SHELL
+        - 'if [ -n "$${REDIS_PASSWORD:-}" ]; then export REDISCLI_AUTH="$$REDIS_PASSWORD"; fi; redis-cli ping | grep -q PONG'
       interval: 5s
       timeout: 5s
       retries: 20

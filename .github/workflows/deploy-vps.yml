@@ -17,8 +17,7 @@
 # environment is sent. Values are never printed, only names.
 #
 # The VPS's own settings (VPS_SSH_KEY, VPS_HOST…) live in "production" too.
-# Nothing copies them anywhere else, so they stay in GitHub. For a few keys (database, Redis, JOBS_ENABLED), VPS_<NAME>
-# replaces <NAME> on the VPS only, so it can differ from Render's.
+# They only set up the connection and the containers; none goes into .env.
 # VPS_RUN_POSTGRES / VPS_RUN_REDIS run those in containers on the VPS.
 name: Deploy to Hostinger VPS
 
@@ -105,8 +104,8 @@ jobs:
       VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
       VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/opt/pos-api' }}
       VPS_API_PORT: ${{ vars.VPS_API_PORT || '10000' }}
-      # Postgres / Redis in containers on the VPS. Off by default: "production"
-      # also feeds Render, whose DATABASE_URL and REDIS_HOST point elsewhere.
+      # Postgres / Redis in containers on the VPS. Off by default, for a
+      # DATABASE_URL / REDIS_HOST elsewhere.
       VPS_RUN_POSTGRES: ${{ vars.VPS_RUN_POSTGRES || 'false' }}
       VPS_RUN_REDIS: ${{ vars.VPS_RUN_REDIS || 'false' }}
       IMAGE: ${{ needs.image.outputs.ref }}
@@ -139,17 +138,14 @@ jobs:
 
       # Every key of the VPS's .env, one line each, from the secret or variable
       # it is in the production environment. Empty ones are left out.
-      # VPS_<NAME>, where set, wins over <NAME> on the VPS only: Render never
-      # gets VPS_ names, so these can differ from Render's (for example
-      # VPS_REDIS_HOST=redis while Render keeps its own REDIS_HOST).
       # To add a key: a line here and its name in `keys` below.
       - name: Build the .env
         env:
           # Database and Redis
-          DATABASE_URL: ${{ secrets.VPS_DATABASE_URL || secrets.DATABASE_URL }}
-          REDIS_HOST: ${{ vars.VPS_REDIS_HOST || vars.REDIS_HOST }}
-          REDIS_PORT: ${{ vars.VPS_REDIS_PORT || vars.REDIS_PORT }}
-          REDIS_PASSWORD: ${{ secrets.VPS_REDIS_PASSWORD || secrets.REDIS_PASSWORD }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REDIS_HOST: ${{ vars.REDIS_HOST }}
+          REDIS_PORT: ${{ vars.REDIS_PORT }}
+          REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD }}
           # Auth
           ACCESS_TOKEN_SECRET: ${{ secrets.ACCESS_TOKEN_SECRET }}
           REFRESH_TOKEN_SECRET: ${{ secrets.REFRESH_TOKEN_SECRET }}
@@ -173,20 +169,20 @@ jobs:
           R2_BUCKET: ${{ vars.R2_BUCKET }}
           R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL }}
           # Optional, not in production yet: the API's defaults apply until you add them
-          REDIS_USERNAME: ${{ vars.VPS_REDIS_USERNAME || vars.REDIS_USERNAME }}
+          REDIS_USERNAME: ${{ vars.REDIS_USERNAME }}
           GOOGLE_ALLOWED_HD: ${{ vars.GOOGLE_ALLOWED_HD }}
           PLATFORM_ADMIN_TOKEN_EXPIRY: ${{ vars.PLATFORM_ADMIN_TOKEN_EXPIRY }}
           MAILER_FROM_NAME: ${{ vars.MAILER_FROM_NAME }}
           R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
-          JOBS_ENABLED: ${{ vars.VPS_JOBS_ENABLED || vars.JOBS_ENABLED }}
+          JOBS_ENABLED: ${{ vars.JOBS_ENABLED }}
           JOBS_TIMEZONE: ${{ vars.JOBS_TIMEZONE }}
           STORE_TIMEZONE: ${{ vars.STORE_TIMEZONE }}
           TERMS_VERSION: ${{ vars.TERMS_VERSION }}
           MIGRATE_ON_START: ${{ vars.MIGRATE_ON_START }}
           # Postgres on the VPS only (VPS_RUN_POSTGRES=true); also written to db.env
-          POSTGRES_USER: ${{ vars.VPS_POSTGRES_USER }}
-          POSTGRES_PASSWORD: ${{ secrets.VPS_POSTGRES_PASSWORD }}
-          POSTGRES_DB: ${{ vars.VPS_POSTGRES_DB }}
+          POSTGRES_USER: ${{ vars.POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          POSTGRES_DB: ${{ vars.POSTGRES_DB }}
         run: |
           set -euo pipefail
           umask 077
@@ -204,8 +200,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/deploy"
           env_file="$RUNNER_TEMP/deploy/.env"
           db_file="$RUNNER_TEMP/deploy/db.env"
+          redis_file="$RUNNER_TEMP/deploy/redis.env"
           : > "$env_file"
           : > "$db_file"
+          : > "$redis_file"
 
           errors=()
           written=()
@@ -218,10 +216,6 @@ jobs:
             fi
             value=${!key}
             [ -n "$value" ] || continue
-            # The Redis on the VPS has no password; Render's would break its sign-in.
-            if [ "$VPS_RUN_REDIS" = true ] && [[ "$key" == REDIS_PASSWORD || "$key" == REDIS_USERNAME ]]; then
-              continue
-            fi
             have[$key]=1
             # .env is read as raw KEY=value lines: one line per value.
             if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
@@ -236,6 +230,10 @@ jobs:
             if [[ "$key" == POSTGRES_* ]]; then
               printf '%s=%s\n' "$key" "$value" >> "$db_file"
             fi
+            # The Redis on the VPS takes the same password (see docker-compose.yml).
+            if [ "$key" = REDIS_PASSWORD ]; then
+              printf '%s=%s\n' "$key" "$value" >> "$redis_file"
+            fi
             written+=("$key")
           done
 
@@ -246,18 +244,16 @@ jobs:
           if [ "$VPS_RUN_POSTGRES" = true ]; then required+=(POSTGRES_PASSWORD); fi
           for key in "${required[@]}"; do
             if [ -z "${have[$key]-}" ]; then
-              hint=$key
-              if [[ "$key" == POSTGRES_* ]]; then hint="VPS_$key"; fi
-              errors+=("$hint is missing from the production environment")
+              errors+=("$key is missing from the production environment")
             fi
           done
           if [ "$VPS_RUN_REDIS" = true ] && [ "${REDIS_HOST:-}" != redis ]; then
-            echo "::warning::VPS_RUN_REDIS is true but REDIS_HOST for the VPS isn't redis. Set the variable VPS_REDIS_HOST to redis to use the Redis on the VPS."
+            echo "::warning::VPS_RUN_REDIS is true but REDIS_HOST isn't redis, so the API won't use the Redis on the VPS."
           fi
 
           if [ "${#errors[@]}" -gt 0 ]; then
             for e in "${errors[@]}"; do echo "::error::$e."; done
-            rm -f "$env_file" "$db_file"
+            rm -f "$env_file" "$db_file" "$redis_file"
             exit 1
           fi
 
@@ -298,7 +294,8 @@ jobs:
           # shellcheck disable=SC2029
           ssh vps "install -d -m 700 '$VPS_APP_DIR/.incoming'"
           scp -q deploy/docker-compose.yml deploy/remote-deploy.sh \
-            "$RUNNER_TEMP/deploy/.env" "$RUNNER_TEMP/deploy/db.env" "vps:$VPS_APP_DIR/.incoming/"
+            "$RUNNER_TEMP/deploy/.env" "$RUNNER_TEMP/deploy/db.env" "$RUNNER_TEMP/deploy/redis.env" \
+            "vps:$VPS_APP_DIR/.incoming/"
 
       - name: Deploy
         env:

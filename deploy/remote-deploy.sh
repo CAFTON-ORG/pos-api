@@ -24,7 +24,7 @@ api_port=$4
 profiles=$5
 image_source=$6
 incoming="$app_dir/.incoming"
-state_files=(.env db.env compose.env docker-compose.yml)
+state_files=(.env db.env redis.env compose.env docker-compose.yml)
 
 log() { printf '==> %s\n' "$*"; }
 # ::error:: lines show as errors in the GitHub Actions run.
@@ -51,7 +51,7 @@ compose_version=${compose_version#v}
 if [ "$(printf '%s\n' 2.30.0 "$compose_version" | sort -V | head -n1)" != 2.30.0 ]; then
   fail "Docker Compose $compose_version is too old: 2.30 or newer reads .env as raw values. Update docker-compose-plugin."
 fi
-for f in docker-compose.yml .env db.env; do
+for f in docker-compose.yml .env db.env redis.env; do
   [ -f "$incoming/$f" ] || fail "$incoming/$f wasn't uploaded."
 done
 [ -n "$token" ] || fail "No registry token on stdin."
@@ -83,9 +83,10 @@ if [ -f compose.env ]; then
   done
 fi
 
-log "Writing .env, db.env and compose.env in $app_dir"
+log "Writing .env, db.env, redis.env and compose.env in $app_dir"
 install -m 600 "$incoming/.env" .env
 install -m 600 "$incoming/db.env" db.env
+install -m 600 "$incoming/redis.env" redis.env
 install -m 644 "$incoming/docker-compose.yml" docker-compose.yml
 printf 'API_IMAGE=%s\nAPI_HOST_PORT=%s\n' "$image" "$api_port" > compose.env
 chmod 600 compose.env
