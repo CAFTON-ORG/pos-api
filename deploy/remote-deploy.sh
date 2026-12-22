@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs on the VPS, started over SSH by .github/workflows/deploy-vps.yml after it
-# copies this script, docker-compose.yml, .env and db.env to $APP_DIR/.incoming.
+# copies this script, docker-compose.yml, .env and redis.env to $APP_DIR/.incoming.
 # Reads a short-lived GitHub token for ghcr.io on stdin; it's used for one pull
 # with a throwaway Docker config, so no registry login stays on the VPS.
 #
@@ -10,7 +10,7 @@
 #
 # Usage: remote-deploy.sh APP_DIR IMAGE REGISTRY_USER API_PORT PROFILES IMAGE_SOURCE < token
 # PROFILES: compose profiles to run beside the API, comma-separated
-# (postgres, redis), or none.
+# (redis), or none.
 set -Eeuo pipefail
 
 if [ "$#" -ne 6 ]; then
@@ -24,7 +24,7 @@ api_port=$4
 profiles=$5
 image_source=$6
 incoming="$app_dir/.incoming"
-state_files=(.env db.env redis.env compose.env docker-compose.yml)
+state_files=(.env redis.env compose.env docker-compose.yml)
 
 log() { printf '==> %s\n' "$*"; }
 # ::error:: lines show as errors in the GitHub Actions run.
@@ -51,7 +51,7 @@ compose_version=${compose_version#v}
 if [ "$(printf '%s\n' 2.30.0 "$compose_version" | sort -V | head -n1)" != 2.30.0 ]; then
   fail "Docker Compose $compose_version is too old: 2.30 or newer reads .env as raw values. Update docker-compose-plugin."
 fi
-for f in docker-compose.yml .env db.env redis.env; do
+for f in docker-compose.yml .env redis.env; do
   [ -f "$incoming/$f" ] || fail "$incoming/$f wasn't uploaded."
 done
 [ -n "$token" ] || fail "No registry token on stdin."
@@ -68,7 +68,7 @@ if [ "$profiles" != none ]; then
   IFS=, read -ra profile_list <<< "$profiles"
   for profile in "${profile_list[@]}"; do
     case "$profile" in
-      postgres | redis) compose+=(--profile "$profile") ;;
+      redis) compose+=(--profile "$profile") ;;
       *) fail "Unknown compose profile: $profile" ;;
     esac
   done
@@ -83,9 +83,8 @@ if [ -f compose.env ]; then
   done
 fi
 
-log "Writing .env, db.env, redis.env and compose.env in $app_dir"
+log "Writing .env, redis.env and compose.env in $app_dir"
 install -m 600 "$incoming/.env" .env
-install -m 600 "$incoming/db.env" db.env
 install -m 600 "$incoming/redis.env" redis.env
 install -m 644 "$incoming/docker-compose.yml" docker-compose.yml
 printf 'API_IMAGE=%s\nAPI_HOST_PORT=%s\n' "$image" "$api_port" > compose.env

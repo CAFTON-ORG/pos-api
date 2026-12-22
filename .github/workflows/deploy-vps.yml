@@ -18,7 +18,7 @@
 #
 # The VPS's own settings (VPS_SSH_KEY, VPS_HOST…) live in "production" too.
 # They only set up the connection and the containers; none goes into .env.
-# VPS_RUN_POSTGRES / VPS_RUN_REDIS run those in containers on the VPS.
+# VPS_RUN_REDIS runs Redis in a container on the VPS. The database is Supabase.
 name: Deploy to Hostinger VPS
 
 on:
@@ -104,9 +104,7 @@ jobs:
       VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
       VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/opt/pos-api' }}
       VPS_API_PORT: ${{ vars.VPS_API_PORT || '10000' }}
-      # Postgres / Redis in containers on the VPS. Off by default, for a
-      # DATABASE_URL / REDIS_HOST elsewhere.
-      VPS_RUN_POSTGRES: ${{ vars.VPS_RUN_POSTGRES || 'false' }}
+      # Redis in a container on the VPS. Off by default, for a REDIS_HOST elsewhere.
       VPS_RUN_REDIS: ${{ vars.VPS_RUN_REDIS || 'false' }}
       IMAGE: ${{ needs.image.outputs.ref }}
     steps:
@@ -128,7 +126,6 @@ jobs:
           [[ "$VPS_SSH_PORT" =~ ^[0-9]+$ ]] || errors+=("VPS_SSH_PORT (variable) isn't a port number")
           [[ "$VPS_API_PORT" =~ ^[0-9]+$ ]] || errors+=("VPS_API_PORT (variable) isn't a port number")
           [[ "$VPS_APP_DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$VPS_APP_DIR" != *..* ]] || errors+=("VPS_APP_DIR (variable) must be an absolute path like /opt/pos-api")
-          [[ "$VPS_RUN_POSTGRES" =~ ^(true|false)$ ]] || errors+=("VPS_RUN_POSTGRES (variable) must be true or false")
           [[ "$VPS_RUN_REDIS" =~ ^(true|false)$ ]] || errors+=("VPS_RUN_REDIS (variable) must be true or false")
           [[ "$IMAGE" =~ ^[a-z0-9./_:@-]+$ ]] || errors+=("The image reference from the build job looks wrong")
           if [ "${#errors[@]}" -gt 0 ]; then
@@ -179,10 +176,6 @@ jobs:
           STORE_TIMEZONE: ${{ vars.STORE_TIMEZONE }}
           TERMS_VERSION: ${{ vars.TERMS_VERSION }}
           MIGRATE_ON_START: ${{ vars.MIGRATE_ON_START }}
-          # Postgres on the VPS only (VPS_RUN_POSTGRES=true); also written to db.env
-          POSTGRES_USER: ${{ vars.POSTGRES_USER }}
-          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
-          POSTGRES_DB: ${{ vars.POSTGRES_DB }}
         run: |
           set -euo pipefail
           umask 077
@@ -194,15 +187,12 @@ jobs:
             MAILER_TRANSPORT_SECURE MAILER_EMAIL MAILER_PASSWORD CONTACT_EMAIL R2_ACCOUNT_ID
             R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET R2_PUBLIC_BASE_URL REDIS_USERNAME
             GOOGLE_ALLOWED_HD PLATFORM_ADMIN_TOKEN_EXPIRY MAILER_FROM_NAME R2_ENDPOINT JOBS_ENABLED
-            JOBS_TIMEZONE STORE_TIMEZONE TERMS_VERSION MIGRATE_ON_START POSTGRES_USER
-            POSTGRES_PASSWORD POSTGRES_DB
+            JOBS_TIMEZONE STORE_TIMEZONE TERMS_VERSION MIGRATE_ON_START
           )
           mkdir -p "$RUNNER_TEMP/deploy"
           env_file="$RUNNER_TEMP/deploy/.env"
-          db_file="$RUNNER_TEMP/deploy/db.env"
           redis_file="$RUNNER_TEMP/deploy/redis.env"
           : > "$env_file"
-          : > "$db_file"
           : > "$redis_file"
 
           errors=()
@@ -227,9 +217,6 @@ jobs:
               local_keys+=("$key")
             fi
             printf '%s=%s\n' "$key" "$value" >> "$env_file"
-            if [[ "$key" == POSTGRES_* ]]; then
-              printf '%s=%s\n' "$key" "$value" >> "$db_file"
-            fi
             # The Redis on the VPS takes the same password (see docker-compose.yml).
             if [ "$key" = REDIS_PASSWORD ]; then
               printf '%s=%s\n' "$key" "$value" >> "$redis_file"
@@ -238,10 +225,9 @@ jobs:
           done
 
           if [ "${#local_keys[@]}" -gt 0 ]; then
-            errors+=("These point at localhost, which can't be right inside the container: ${local_keys[*]}. Use postgres / redis (the services on the VPS) or a real host name")
+            errors+=("These point at localhost, which can't be right inside the container: ${local_keys[*]}. Use redis (the service on the VPS) or a real host name")
           fi
           required=(DATABASE_URL REDIS_HOST ACCESS_TOKEN_SECRET REFRESH_TOKEN_SECRET CORS_ORIGIN)
-          if [ "$VPS_RUN_POSTGRES" = true ]; then required+=(POSTGRES_PASSWORD); fi
           for key in "${required[@]}"; do
             if [ -z "${have[$key]-}" ]; then
               errors+=("$key is missing from the production environment")
@@ -253,7 +239,7 @@ jobs:
 
           if [ "${#errors[@]}" -gt 0 ]; then
             for e in "${errors[@]}"; do echo "::error::$e."; done
-            rm -f "$env_file" "$db_file" "$redis_file"
+            rm -f "$env_file" "$redis_file"
             exit 1
           fi
 
@@ -294,7 +280,7 @@ jobs:
           # shellcheck disable=SC2029
           ssh vps "install -d -m 700 '$VPS_APP_DIR/.incoming'"
           scp -q deploy/docker-compose.yml deploy/remote-deploy.sh \
-            "$RUNNER_TEMP/deploy/.env" "$RUNNER_TEMP/deploy/db.env" "$RUNNER_TEMP/deploy/redis.env" \
+            "$RUNNER_TEMP/deploy/.env" "$RUNNER_TEMP/deploy/redis.env" \
             "vps:$VPS_APP_DIR/.incoming/"
 
       - name: Deploy
@@ -306,9 +292,7 @@ jobs:
           set -euo pipefail
           registry_user=$(printf '%s' "$GITHUB_ACTOR" | tr -cd 'A-Za-z0-9-')
           profiles=none
-          if [ "$VPS_RUN_POSTGRES" = true ] && [ "$VPS_RUN_REDIS" = true ]; then profiles=postgres,redis
-          elif [ "$VPS_RUN_POSTGRES" = true ]; then profiles=postgres
-          elif [ "$VPS_RUN_REDIS" = true ]; then profiles=redis; fi
+          if [ "$VPS_RUN_REDIS" = true ]; then profiles=redis; fi
           # Expanding on the runner is intended: the values were checked in "Check the setup".
           # shellcheck disable=SC2029
           printf '%s' "$REGISTRY_TOKEN" | ssh vps \

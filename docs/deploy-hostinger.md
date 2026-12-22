@@ -12,7 +12,7 @@
 
 The container runs `prisma migrate deploy` before the server starts (see the `Dockerfile`), so every deploy migrates. A rollback doesn't undo a migration that already ran.
 
-Everything below is a one-time setup. Commands assume Ubuntu 24.04 and a deploy user named `deploy`; change the names if you like, and use the same ones in GitHub.
+Everything below is a one-time setup. Commands assume Ubuntu 24.04 and a deploy user named `deploy`. An existing user works too (for example `cafton`): use its name in place of `deploy` below and in `VPS_USER`.
 
 ## Checklist
 
@@ -26,12 +26,12 @@ On the VPS:
 - [ ] Firewall: SSH, 80 and 443 open, nothing else (ufw and Hostinger's panel firewall)
 - [ ] Nginx as the reverse proxy for your API domain, with HTTPS (certbot) and WebSocket upgrade for Socket.IO
 - [ ] A DNS `A` record for the API domain pointing at the VPS's IP
-- [ ] Backups for the Postgres data (if Postgres runs on the VPS)
+- [ ] Supabase reachable from the VPS: `DATABASE_URL` is its pooler connection string, and the VPS's IP is allowed if network restrictions are on
 
 In GitHub (CAFTON-ORG/pos-api → Settings → Environments → `production`, the environment that already holds the API's env vars):
 
 - [ ] Secret `VPS_SSH_KEY` and variables `VPS_HOST`, `VPS_USER`, `VPS_SSH_KNOWN_HOSTS`
-- [ ] Optional variables: `VPS_SSH_PORT`, `VPS_APP_DIR`, `VPS_API_PORT`, `VPS_RUN_REDIS`, `VPS_RUN_POSTGRES`
+- [ ] Optional variables: `VPS_SSH_PORT`, `VPS_APP_DIR`, `VPS_API_PORT`, `VPS_RUN_REDIS`
 - [ ] Every env var the API needs (the `.env` table below), with the VPS's values: for example `REDIS_HOST` = `redis` when Redis runs on the VPS
 - [ ] Recommended: a deployment branch rule so only `main` can deploy, and required reviewers if you want to approve each deploy
 
@@ -115,7 +115,7 @@ sudo ufw allow 443/tcp
 sudo ufw enable
 ```
 
-If you turned on the firewall in Hostinger's hPanel for this VPS, allow 22, 80 and 443 there too. The API listens on `127.0.0.1:10000` only, and Postgres and Redis aren't published at all, so none of them need a rule.
+If you turned on the firewall in Hostinger's hPanel for this VPS, allow 22, 80 and 443 there too. The API listens on `127.0.0.1:10000` only, and Redis isn't published at all, so neither needs a rule.
 
 Optional hardening once the key works: `PasswordAuthentication no` and `PermitRootLogin no` in `/etc/ssh/sshd_config`, then `sudo systemctl restart ssh`. If you move SSH to another port, set `VPS_SSH_PORT` and scan that port for `VPS_SSH_KNOWN_HOSTS`.
 
@@ -159,9 +159,9 @@ sudo certbot --nginx -d api.your-domain.com
 
 The API trusts one proxy hop (`app.set("trust proxy", 1)` in `src/app.ts`), which is Nginx. If you also put Cloudflare's proxy in front, that's two hops and the setting needs changing.
 
-### Postgres and Redis
+### Redis
 
-Each can run on the VPS in a container (services `postgres` and `redis` in `deploy/docker-compose.yml`, data in Docker volumes, neither published outside the VPS), or elsewhere, reached through `DATABASE_URL` and `REDIS_HOST`.
+Redis can run on the VPS in a container (service `redis` in `deploy/docker-compose.yml`, data in a Docker volume, not published outside the VPS), or elsewhere, reached through `REDIS_HOST`.
 
 **Redis on the VPS** (variable `VPS_RUN_REDIS` = `true`):
 
@@ -172,29 +172,16 @@ Each can run on the VPS in a container (services `postgres` and `redis` in `depl
 
 Redis reads the password each time it starts, so changing the secret and deploying again changes it.
 
-**Postgres on the VPS** (variable `VPS_RUN_POSTGRES` = `true`):
+### The database (Supabase)
 
-- Secret `POSTGRES_PASSWORD`: letters and digits only, so it needs no escaping in the URL. Optional variables `POSTGRES_USER` and `POSTGRES_DB` (default `postgres`).
-- Secret `DATABASE_URL`: `postgresql://<user>:<password>@postgres:5432/<db>`, with the same values.
-- Postgres reads its user and password only when the volume is first created; changing them later doesn't change the database.
+The database stays on Supabase; nothing on the VPS stores it, and Supabase keeps its backups. `DATABASE_URL` is the same one the API uses today. Two things matter from a VPS:
 
-**A database elsewhere** (for example Render's, until you move it): use its *external* address in `DATABASE_URL`. Render's internal addresses (a host like `dpg-…-a` with nothing after it) only work inside Render. On Render it's in the database's Connect menu; add `?sslmode=require` at the end if it isn't there, and allow the VPS's IP under the database's Access Control.
+- **Use the pooler connection string, not the direct one.** Supabase's direct connection (`db.<project>.supabase.co`) is IPv6-only unless you buy the IPv4 add-on, and Docker containers on the VPS reach the internet over IPv4. In Supabase: Connect → Session pooler. It looks like `postgresql://postgres.<project>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`. The session pooler (port 5432) is the one to use: the API keeps long-lived connections and runs `prisma migrate deploy` on start, which the transaction pooler (port 6543) doesn't suit.
+- **Network restrictions:** if they're on (Supabase → Database settings), add the VPS's IP.
 
-**Backups**: a nightly dump on the VPS, copied off the machine, plus Hostinger's VPS snapshots. For example, as `deploy`:
+If `DATABASE_URL` already works from Render, it's very likely the pooler string already (Render connects over IPv4 too), so keep it as it is.
 
-```bash
-cd /opt/pos-api && docker compose --env-file compose.env --profile postgres exec -T postgres \
-  sh -c 'pg_dump -U "${POSTGRES_USER:-postgres}" -Fc "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"' > ~/pos-$(date +%F).dump
-```
-
-**Moving data from Render**: dump with Render's external database URL (`pg_dump -Fc "<external URL>" > render.dump`), copy it to the VPS, then after the first deploy:
-
-```bash
-cd /opt/pos-api && docker compose --env-file compose.env --profile postgres exec -T postgres \
-  sh -c 'pg_restore -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" --clean --if-exists --no-owner' < render.dump
-```
-
-The seed scripts (`yarn db:seed` and the others) need dev dependencies, which the production image doesn't have. Run them from a checkout of this repo with `DATABASE_URL` pointed at the VPS database (for example through an SSH tunnel to a port you publish on `127.0.0.1` for the occasion).
+The seed scripts (`yarn db:seed` and the others) need dev dependencies, which the production image doesn't have. Run them from a checkout of this repo with `DATABASE_URL` set to the same Supabase string.
 
 ## 2. GitHub
 
@@ -215,13 +202,12 @@ Recommended under "Deployment branches and tags": only `main`.
 |---|---|---|---|
 | `VPS_SSH_KEY` | secret | yes | Private key of the deploy key pair |
 | `VPS_HOST` | variable | yes | The VPS's IP address or host name |
-| `VPS_USER` | variable | yes | `deploy` |
+| `VPS_USER` | variable | yes | `deploy`, or your existing user (for example `cafton`) |
 | `VPS_SSH_KNOWN_HOSTS` | variable | yes | Output of `ssh-keyscan` for `VPS_HOST` |
 | `VPS_SSH_PORT` | variable | no | SSH port, default `22` |
 | `VPS_APP_DIR` | variable | no | Default `/opt/pos-api` |
 | `VPS_API_PORT` | variable | no | Port on the VPS's loopback that Nginx proxies to, default `10000` |
 | `VPS_RUN_REDIS` | variable | no | `true` runs Redis on the VPS; default `false` |
-| `VPS_RUN_POSTGRES` | variable | no | `true` runs Postgres on the VPS; default `false` |
 
 ### The API's env vars (go into `.env`)
 
@@ -229,13 +215,11 @@ These are the keys the workflow writes to `/opt/pos-api/.env` (mode 600), one `K
 
 | Name | Type | Required | Notes |
 |---|---|---|---|
-| `DATABASE_URL` | secret | yes | See Postgres above |
+| `DATABASE_URL` | secret | yes | Supabase's session pooler string, see above |
 | `REDIS_HOST` | variable | yes | `redis` when it runs on the VPS |
 | `REDIS_PORT` | variable | no | Default 6379 |
 | `REDIS_PASSWORD` | secret | no | Also the password of the Redis on the VPS |
 | `REDIS_USERNAME` | variable | no | Default `default` |
-| `POSTGRES_PASSWORD` | secret | when `VPS_RUN_POSTGRES` is true | Letters and digits |
-| `POSTGRES_USER`, `POSTGRES_DB` | variable | no | Default `postgres` |
 | `ACCESS_TOKEN_SECRET` | secret | yes | `node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"` |
 | `REFRESH_TOKEN_SECRET` | secret | yes | Same, a different value |
 | `ACCESS_TOKEN_EXPIRY`, `REFRESH_TOKEN_EXPIRY` | variable | no | Default `15m`, `7d` |
@@ -256,7 +240,7 @@ These are the keys the workflow writes to `/opt/pos-api/.env` (mode 600), one `K
 
 Only the seed scripts read `STORE_NAME`, `ADMIN_*`, `DEMO_PASSWORD`, `PLATFORM_ADMIN_EMAIL/PASSWORD/NAME`, `SEED_USER_*` and `TEST_DATABASE_URL`; the running API doesn't need them. `NODE_ENV` is set to `production` by the compose file.
 
-The deploy fails before touching the VPS if `DATABASE_URL`, `REDIS_HOST`, `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET` or `CORS_ORIGIN` (and `POSTGRES_PASSWORD` when Postgres runs on the VPS) is missing. The run's log lists the names that went into `.env`, never the values.
+The deploy fails before touching the VPS if `DATABASE_URL`, `REDIS_HOST`, `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET` or `CORS_ORIGIN` is missing. The run's log lists the names that went into `.env`, never the values.
 
 ### The image on ghcr.io
 
@@ -266,7 +250,7 @@ The first run creates the private package `ghcr.io/cafton-org/pos-api`, linked t
 
 After the branch is merged: Actions → Deploy to Hostinger VPS → Run workflow (or push to `main`). Then `curl https://api.your-domain.com/api/health` should answer `{"status":"ok","db":"ok","redis":"ok"}`.
 
-On the VPS, as `deploy`, in `/opt/pos-api` (`--profile redis` and `--profile postgres` for the ones that run there):
+On the VPS, as `deploy`, in `/opt/pos-api` (leave out `--profile redis` if `VPS_RUN_REDIS` is `false`):
 
 ```bash
 docker compose --env-file compose.env --profile redis ps          # what's running
@@ -279,4 +263,4 @@ docker compose --env-file compose.env --profile redis restart api
 
 ## While Render is still running
 
-Render's own auto-deploy (set in Render's dashboard, not in this repo) keeps working, so a push to `main` deploys to both until you turn it off. Render's env vars no longer come from GitHub: they stay as last copied, and any change to them is made in Render's dashboard. While both share one database, both run migrations against it on deploy (harmless: the second is a no-op), and both run the nightly jobs: set `JOBS_ENABLED=false` in Render's dashboard until Render is switched off. With Redis on the VPS, Render and the VPS don't share invites, reset codes or sign-out markers, so keep pos-web pointed at one of them. If the VPS runs its own Postgres, the two have separate data: which one people use depends on the API URL pos-web points at. Each push to `main` also runs CI twice (once in CI, once as the first stage here).
+Render's own auto-deploy (set in Render's dashboard, not in this repo) keeps working, so a push to `main` deploys to both until you turn it off. Render's env vars no longer come from GitHub: they stay as last copied, and any change to them is made in Render's dashboard. Both use the same Supabase database, so both run migrations against it on deploy (harmless: the second is a no-op) and both run the nightly jobs: set `JOBS_ENABLED=false` in Render's dashboard until Render is switched off. With Redis on the VPS, Render and the VPS don't share invites, reset codes or sign-out markers, so keep pos-web pointed at one of them. Each push to `main` also runs CI twice (once in CI, once as the first stage here).
