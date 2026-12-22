@@ -4,7 +4,8 @@
 #   2. Image: only if CI passed, builds the Dockerfile and pushes it to
 #      ghcr.io/<owner>/pos-api, tagged sha-<commit> (and latest on main).
 #   3. Deploy: writes .env on the VPS from the GitHub environment
-#      "production-vps", then runs deploy/remote-deploy.sh there over SSH, which
+#      "production" (the same one production.yml sends to Render), then runs
+#      deploy/remote-deploy.sh there over SSH, which
 #      pulls that exact image, starts it with deploy/docker-compose.yml and waits
 #      for /api/health. If it doesn't become healthy, the previous version is put
 #      back and this run fails.
@@ -17,6 +18,12 @@
 # listed in VPS_ENV_EXCLUDE. That includes repository and organization secrets
 # and variables, not only the environment's: list any that aren't for the API in
 # VPS_ENV_EXCLUDE. Values are never printed, only names.
+#
+# The VPS's own settings (VPS_SSH_KEY, VPS_HOST…) live in "production" too.
+# production.yml never sends a name that starts with VPS_ to Render, so they
+# stay in GitHub. A value the VPS needs that differs from Render's (say its
+# DATABASE_URL) goes in as VPS_OVERRIDE_<NAME>: it replaces <NAME> in the VPS's
+# .env only, and Render never sees it.
 name: Deploy to Hostinger VPS
 
 on:
@@ -87,7 +94,7 @@ jobs:
     needs: image
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: production-vps
+    environment: production
     permissions:
       contents: read
       # The VPS pulls the image with this job's token.
@@ -102,7 +109,9 @@ jobs:
       VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
       VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/opt/pos-api' }}
       VPS_API_PORT: ${{ vars.VPS_API_PORT || '10000' }}
-      VPS_RUN_DATABASES: ${{ vars.VPS_RUN_DATABASES || 'true' }}
+      # Off by default: "production" also feeds Render, whose DATABASE_URL and
+      # REDIS_HOST point at databases elsewhere.
+      VPS_RUN_DATABASES: ${{ vars.VPS_RUN_DATABASES || 'false' }}
       IMAGE: ${{ needs.image.outputs.ref }}
     steps:
       - uses: actions/checkout@v5
@@ -126,7 +135,7 @@ jobs:
           [[ "$VPS_RUN_DATABASES" =~ ^(true|false)$ ]] || errors+=("VPS_RUN_DATABASES (variable) must be true or false")
           [[ "$IMAGE" =~ ^[a-z0-9./_:@-]+$ ]] || errors+=("The image reference from the build job looks wrong")
           if [ "${#errors[@]}" -gt 0 ]; then
-            for e in "${errors[@]}"; do echo "::error::$e in the production-vps environment."; done
+            for e in "${errors[@]}"; do echo "::error::$e in the production environment."; done
             exit 1
           fi
 
@@ -147,11 +156,18 @@ jobs:
                   | select(.key as $k | ($skip | index($k) | not)
                       and ($k | test("^(VPS_|RENDER_|ACTIONS_)") | not)))
                 | to_entries | map({key, value: (.value | tostring), source: source});
-            (($ENV.ALL_SECRETS | fromjson | kept("secret")) + ($ENV.ALL_VARS | fromjson | kept("variable")))
-            | (group_by(.key) | map(select(length > 1) | .[0].key)) as $both
-            | if ($both | length) > 0
-              then error("Set as both a secret and a variable: \($both | join(", "))")
-              else sort_by(.key) end
+            # VPS_OVERRIDE_<NAME> → <NAME>, for the VPS only.
+            def overrides(source): with_entries(.key |= ascii_upcase | select(.key | test("^VPS_OVERRIDE_.")))
+                | to_entries | map({key: (.key | sub("^VPS_OVERRIDE_"; "")), value: (.value | tostring), source: "\(source), VPS override"});
+            def no_doubles: (group_by(.key) | map(select(length > 1) | .[0].key)) as $both
+              | if ($both | length) > 0
+                then error("Set as both a secret and a variable: \($both | join(", "))")
+                else . end;
+            (($ENV.ALL_SECRETS | fromjson | kept("secret")) + ($ENV.ALL_VARS | fromjson | kept("variable")) | no_doubles) as $base
+            | (($ENV.ALL_SECRETS | fromjson | overrides("secret")) + ($ENV.ALL_VARS | fromjson | overrides("variable")) | no_doubles) as $over
+            | ($over | map(.key)) as $overKeys
+            | ($base | map(select(.key as $k | $overKeys | index($k) | not))) + $over
+            | sort_by(.key)
           ' > "$list"
 
           fail=false
@@ -175,7 +191,7 @@ jobs:
           if [ "$VPS_RUN_DATABASES" = true ]; then required+=(POSTGRES_PASSWORD); fi
           for key in "${required[@]}"; do
             if ! jq -e --arg k "$key" 'any(.key == $k and (.value | length) > 0)' "$list" > /dev/null; then
-              echo "::error::$key is missing from the production-vps environment."
+              echo "::error::$key is missing from the production environment."
               fail=true
             fi
           done

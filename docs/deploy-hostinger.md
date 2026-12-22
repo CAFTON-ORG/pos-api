@@ -4,7 +4,7 @@
 
 1. **CI**: the jobs in `ci.yml` (type-check, migrations, tests, Docker build). Nothing deploys unless they pass.
 2. **Image**: builds the `Dockerfile` and pushes it to `ghcr.io/cafton-org/pos-api`, tagged `sha-<commit>` (and `latest` on `main`).
-3. **Deploy** (GitHub environment `production-vps`):
+3. **Deploy** (GitHub environment `production`, the same one `production.yml` sends to Render):
    - builds `.env` from the environment's secrets and variables, without printing any value;
    - copies `.env`, `deploy/docker-compose.yml` and `deploy/remote-deploy.sh` to the VPS over SSH;
    - the script pulls that exact image (with the job's own short-lived token), starts it with Docker Compose and waits for `GET /api/health`;
@@ -28,11 +28,12 @@ On the VPS:
 - [ ] A DNS `A` record for the API domain pointing at the VPS's IP
 - [ ] Backups for the Postgres data (if Postgres runs on the VPS)
 
-In GitHub (CAFTON-ORG/pos-api → Settings → Environments → New environment `production-vps`):
+In GitHub (CAFTON-ORG/pos-api → Settings → Environments → `production`, the environment that already holds the API's env vars for Render):
 
 - [ ] Secret `VPS_SSH_KEY` and variables `VPS_HOST`, `VPS_USER`, `VPS_SSH_KNOWN_HOSTS`
 - [ ] Optional variables: `VPS_SSH_PORT`, `VPS_APP_DIR`, `VPS_API_PORT`, `VPS_RUN_DATABASES`, `VPS_ENV_EXCLUDE`
-- [ ] Every env var the API needs (the `.env` table below)
+- [ ] Every env var the API needs (the `.env` table below); most are already there for Render
+- [ ] A `VPS_OVERRIDE_<NAME>` for each value the VPS needs that differs from Render's, such as `DATABASE_URL` and `REDIS_HOST` when Render's are internal addresses
 - [ ] Recommended: a deployment branch rule so only `main` can deploy, and required reviewers if you want to approve each deploy
 
 ## 1. The VPS
@@ -161,15 +162,15 @@ The API trusts one proxy hop (`app.set("trust proxy", 1)` in `src/app.ts`), whic
 
 ### Postgres and Redis
 
-With `VPS_RUN_DATABASES` unset or `true`, the deploy also runs Postgres 17 and Redis 8 on the VPS (services `postgres` and `redis` in `deploy/docker-compose.yml`, data in Docker volumes). Then in the environment:
+By default (`VPS_RUN_DATABASES` unset or `false`) the VPS uses the same `DATABASE_URL` and Redis settings as Render, from the `production` environment. Render's *internal* addresses (host names like `dpg-…-a` or `red-…`) only work inside Render, so the VPS needs the *external* ones: add them as `VPS_OVERRIDE_DATABASE_URL` (secret) and `VPS_OVERRIDE_REDIS_HOST`, `VPS_OVERRIDE_REDIS_PORT`, `VPS_OVERRIDE_REDIS_PASSWORD` as needed, and allow the VPS's IP in Render's access control for those databases.
 
-- `POSTGRES_PASSWORD` (secret): letters and digits only, so it needs no escaping in the URL. Optional `POSTGRES_USER` and `POSTGRES_DB` (variables; default `postgres`).
-- `DATABASE_URL` (secret): `postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>`
-- `REDIS_HOST` (variable): `redis`. Leave `REDIS_PASSWORD` unset: Redis is reachable only from the API's container.
+To run Postgres 17 and Redis 8 on the VPS itself instead (services `postgres` and `redis` in `deploy/docker-compose.yml`, data in Docker volumes), set `VPS_RUN_DATABASES` to `true` and add these as overrides, so Render keeps its own values:
+
+- `VPS_OVERRIDE_POSTGRES_PASSWORD` (secret): letters and digits only, so it needs no escaping in the URL. Optional `VPS_OVERRIDE_POSTGRES_USER` and `VPS_OVERRIDE_POSTGRES_DB` (default `postgres`).
+- `VPS_OVERRIDE_DATABASE_URL` (secret): `postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>`
+- `VPS_OVERRIDE_REDIS_HOST` (variable): `redis`. If `production` has a `REDIS_PASSWORD` for Render, add its name to `VPS_ENV_EXCLUDE`: the VPS's Redis is reachable only from the API's container and has no password.
 
 Postgres reads its user and password only when the volume is first created; changing them later doesn't change the database.
-
-To keep using a database elsewhere (Render, a managed one), set `VPS_RUN_DATABASES` to `false` and point `DATABASE_URL`, `REDIS_HOST` and the Redis password at it.
 
 **Backups**: a nightly dump on the VPS, copied off the machine, plus Hostinger's VPS snapshots. For example, as `deploy`:
 
@@ -189,9 +190,17 @@ The seed scripts (`yarn db:seed` and the others) need dev dependencies, which th
 
 ## 2. GitHub
 
-### Environment `production-vps`
+### Environment `production`
 
-Settings → Environments → New environment → `production-vps`. It's separate from `production`, which `production.yml` sends wholesale to Render: keeping them apart keeps the SSH key out of Render.
+The deploy reads the same environment as `production.yml` (Settings → Environments → `production`), so the API's env vars are kept in one place for Render and the VPS.
+
+What keeps the two apart:
+
+- `production.yml` never sends a name that starts with `VPS_` to Render, so the SSH key and the other VPS settings stay in GitHub.
+- The VPS's `.env` never gets names that start with `RENDER_` (the Render API key and service id).
+- A value the VPS needs that differs from Render's goes in as `VPS_OVERRIDE_<NAME>`: it replaces `<NAME>` in the VPS's `.env` and Render never sees it.
+
+One thing this can't separate: the deploy job can read every secret in `production`, including `RENDER_API_KEY`, and `production.yml` can read `VPS_SSH_KEY`. Neither workflow uses or prints the other's, but anyone who can change a workflow on a branch that's allowed to deploy could. A deployment branch rule limiting `production` to `main` keeps that to reviewed code.
 
 Recommended under "Deployment branches and tags": only `main`.
 
@@ -206,24 +215,25 @@ Recommended under "Deployment branches and tags": only `main`.
 | `VPS_SSH_PORT` | variable | no | SSH port, default `22` |
 | `VPS_APP_DIR` | variable | no | Default `/opt/pos-api` |
 | `VPS_API_PORT` | variable | no | Port on the VPS's loopback that Nginx proxies to, default `10000` |
-| `VPS_RUN_DATABASES` | variable | no | `true` (default) runs Postgres and Redis on the VPS; `false` uses ones elsewhere |
+| `VPS_RUN_DATABASES` | variable | no | `false` (default) uses the databases in `DATABASE_URL` and `REDIS_HOST`; `true` runs Postgres and Redis on the VPS |
 | `VPS_ENV_EXCLUDE` | variable | no | Comma-separated names to keep out of `.env` (for example repository or organization secrets that aren't for the API) |
+| `VPS_OVERRIDE_<NAME>` | either | no | Replaces `<NAME>` in the VPS's `.env` only; Render never gets it |
 
-None of these go into `.env`: names starting with `VPS_`, `RENDER_` or `ACTIONS_` never do.
+None of these go into `.env` under their own names, and none go to Render: names starting with `VPS_`, `RENDER_` or `ACTIONS_` never do.
 
 ### The API's env vars (go into `.env`)
 
-Every other secret and variable the deploy job can see goes into `/opt/pos-api/.env` (mode 600), one `KEY=value` per line. Add sensitive ones as **secrets**, the rest as **variables**. A value can't contain a line break, can't point at `localhost` (inside the container that's the container itself), and `PORT` is ignored (the container always uses 10000).
+Every other secret and variable the deploy job can see goes into `/opt/pos-api/.env` (mode 600), one `KEY=value` per line, with each `VPS_OVERRIDE_<NAME>` replacing `<NAME>`. Add sensitive ones as **secrets**, the rest as **variables**. A value can't contain a line break, can't point at `localhost` (inside the container that's the container itself), and `PORT` is ignored (the container always uses 10000).
 
 | Name | Type | Required | Notes |
 |---|---|---|---|
 | `DATABASE_URL` | secret | yes | See Postgres above |
-| `REDIS_HOST` | variable | yes | `redis` when it runs on the VPS |
+| `REDIS_HOST` | variable | yes | Its external host for the VPS; `redis` when it runs on the VPS |
 | `REDIS_PORT` | variable | no | Default 6379 |
 | `REDIS_PASSWORD` | secret | no | Only for a Redis elsewhere |
 | `REDIS_USERNAME` | variable | no | Default `default` |
-| `POSTGRES_PASSWORD` | secret | when `VPS_RUN_DATABASES` is true | Letters and digits |
-| `POSTGRES_USER`, `POSTGRES_DB` | variable | no | Default `postgres` |
+| `POSTGRES_PASSWORD` | secret | when `VPS_RUN_DATABASES` is true | As `VPS_OVERRIDE_POSTGRES_PASSWORD`; letters and digits |
+| `POSTGRES_USER`, `POSTGRES_DB` | variable | no | As overrides; default `postgres` |
 | `ACCESS_TOKEN_SECRET` | secret | yes | `node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"` |
 | `REFRESH_TOKEN_SECRET` | secret | yes | Same, a different value |
 | `ACCESS_TOKEN_EXPIRY`, `REFRESH_TOKEN_EXPIRY` | variable | no | Default `15m`, `7d` |
@@ -262,9 +272,9 @@ docker compose --env-file compose.env --profile db logs -f api # the API's logs
 docker compose --env-file compose.env --profile db restart api
 ```
 
-- **Change an env var**: change it in the `production-vps` environment, then run the workflow again. Editing `.env` on the VPS by hand lasts only until the next deploy.
+- **Change an env var**: change it in the `production` environment, then run this workflow again (and `production.yml` for Render). Editing `.env` on the VPS by hand lasts only until the next deploy.
 - **Go back to an earlier version**: open that commit's run of this workflow and re-run its "Deploy to the VPS" job; it deploys the image that run built.
 
 ## While Render is still running
 
-`ci.yml`, `production.yml` and Render's own auto-deploy keep working as before, so a push to `main` deploys to both until you turn Render's auto-deploy off. If the VPS runs its own Postgres, the two have separate data: which one people use depends on the API URL pos-web points at. Each push to `main` also runs CI twice (once in CI, once as the first stage here).
+`ci.yml`, `production.yml` and Render's own auto-deploy keep working as before, so a push to `main` deploys to both until you turn Render's auto-deploy off. While both share one database, both run migrations against it on deploy (harmless: the second is a no-op), and both run the nightly jobs, so set `VPS_OVERRIDE_JOBS_ENABLED=false` on one of them until Render is switched off. If the VPS runs its own Postgres, the two have separate data: which one people use depends on the API URL pos-web points at. Each push to `main` also runs CI twice (once in CI, once as the first stage here).

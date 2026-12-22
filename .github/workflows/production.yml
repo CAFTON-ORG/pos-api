@@ -11,7 +11,8 @@
 #   - variable RENDER_SYNC_EXCLUDE  (optional) comma-separated names not to send
 #
 # Everything the job can see is sent, except RENDER_API_KEY, RENDER_SERVICE_ID,
-# RENDER_SYNC_EXCLUDE and GITHUB_TOKEN. That includes repository and
+# RENDER_SYNC_EXCLUDE, GITHUB_TOKEN and any name that starts with VPS_ (the
+# Hostinger VPS deploy's own settings and overrides, see deploy-vps.yml). That includes repository and
 # organization secrets and variables, not only the environment's: list any
 # that aren't for Render in RENDER_SYNC_EXCLUDE, and check a dry run first.
 #
@@ -69,7 +70,8 @@ jobs:
             def names: split(",") | map(gsub("\\s"; "") | ascii_upcase) | map(select(length > 0));
             (["RENDER_API_KEY", "RENDER_SERVICE_ID", "RENDER_SYNC_EXCLUDE", "GITHUB_TOKEN"]
               + ($ENV.EXCLUDE // "" | names)) as $skip
-            | def kept(source): with_entries(.key |= ascii_upcase | select(.key as $k | $skip | index($k) | not))
+            | def kept(source): with_entries(.key |= ascii_upcase
+                  | select(.key as $k | ($skip | index($k) | not) and ($k | startswith("VPS_") | not)))
                 | to_entries | map({key, value: (.value | tostring), source: source});
             (($ENV.ALL_SECRETS | fromjson | kept("secret")) + ($ENV.ALL_VARS | fromjson | kept("variable")))
             | (group_by(.key) | map(select(length > 1) | .[0].key)) as $both

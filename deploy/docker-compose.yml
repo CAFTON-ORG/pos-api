@@ -1,7 +1,7 @@
 # The production stack on the Hostinger VPS. The "Deploy to Hostinger VPS"
 # workflow (.github/workflows/deploy-vps.yml) copies this file to VPS_APP_DIR on
 # every deploy, next to the files it writes there:
-#   .env         every env var from the GitHub environment "production-vps" (mode 600)
+#   .env         every env var from the GitHub environment "production" (mode 600)
 #   db.env       only its POSTGRES_* vars, for the postgres service (mode 600)
 #   compose.env  API_IMAGE (the image just built) and API_HOST_PORT
 # Run it by hand from VPS_APP_DIR with the same files:
