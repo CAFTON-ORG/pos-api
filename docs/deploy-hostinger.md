@@ -31,9 +31,9 @@ On the VPS:
 In GitHub (CAFTON-ORG/pos-api → Settings → Environments → `production`, the environment that already holds the API's env vars for Render):
 
 - [ ] Secret `VPS_SSH_KEY` and variables `VPS_HOST`, `VPS_USER`, `VPS_SSH_KNOWN_HOSTS`
-- [ ] Optional variables: `VPS_SSH_PORT`, `VPS_APP_DIR`, `VPS_API_PORT`, `VPS_RUN_DATABASES`, `VPS_ENV_EXCLUDE`
+- [ ] Optional variables: `VPS_SSH_PORT`, `VPS_APP_DIR`, `VPS_API_PORT`, `VPS_RUN_DATABASES`
 - [ ] Every env var the API needs (the `.env` table below); most are already there for Render
-- [ ] A `VPS_OVERRIDE_<NAME>` for each value the VPS needs that differs from Render's, such as `DATABASE_URL` and `REDIS_HOST` when Render's are internal addresses
+- [ ] `VPS_DATABASE_URL` and `VPS_REDIS_HOST` (and the other Redis settings) when the VPS needs different values from Render's, for example because Render's are internal addresses
 - [ ] Recommended: a deployment branch rule so only `main` can deploy, and required reviewers if you want to approve each deploy
 
 ## 1. The VPS
@@ -162,13 +162,13 @@ The API trusts one proxy hop (`app.set("trust proxy", 1)` in `src/app.ts`), whic
 
 ### Postgres and Redis
 
-By default (`VPS_RUN_DATABASES` unset or `false`) the VPS uses the same `DATABASE_URL` and Redis settings as Render, from the `production` environment. Render's *internal* addresses (host names like `dpg-…-a` or `red-…`) only work inside Render, so the VPS needs the *external* ones: add them as `VPS_OVERRIDE_DATABASE_URL` (secret) and `VPS_OVERRIDE_REDIS_HOST`, `VPS_OVERRIDE_REDIS_PORT`, `VPS_OVERRIDE_REDIS_PASSWORD` as needed, and allow the VPS's IP in Render's access control for those databases.
+By default (`VPS_RUN_DATABASES` unset or `false`) the VPS uses the same `DATABASE_URL` and Redis settings as Render, from the `production` environment. Render's *internal* addresses (host names like `dpg-…-a` or `red-…`) only work inside Render, so the VPS needs the *external* ones: add them as `VPS_DATABASE_URL` (secret) and `VPS_REDIS_HOST`, `VPS_REDIS_PORT`, `VPS_REDIS_USERNAME`, `VPS_REDIS_PASSWORD` as needed, and allow the VPS's IP in Render's access control for those databases.
 
-To run Postgres 17 and Redis 8 on the VPS itself instead (services `postgres` and `redis` in `deploy/docker-compose.yml`, data in Docker volumes), set `VPS_RUN_DATABASES` to `true` and add these as overrides, so Render keeps its own values:
+To run Postgres 17 and Redis 8 on the VPS itself instead (services `postgres` and `redis` in `deploy/docker-compose.yml`, data in Docker volumes), set `VPS_RUN_DATABASES` to `true` and add these, so Render keeps its own values:
 
-- `VPS_OVERRIDE_POSTGRES_PASSWORD` (secret): letters and digits only, so it needs no escaping in the URL. Optional `VPS_OVERRIDE_POSTGRES_USER` and `VPS_OVERRIDE_POSTGRES_DB` (default `postgres`).
-- `VPS_OVERRIDE_DATABASE_URL` (secret): `postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>`
-- `VPS_OVERRIDE_REDIS_HOST` (variable): `redis`. If `production` has a `REDIS_PASSWORD` for Render, add its name to `VPS_ENV_EXCLUDE`: the VPS's Redis is reachable only from the API's container and has no password.
+- `VPS_POSTGRES_PASSWORD` (secret): letters and digits only, so it needs no escaping in the URL. Optional `VPS_POSTGRES_USER` and `VPS_POSTGRES_DB` (default `postgres`).
+- `VPS_DATABASE_URL` (secret): `postgresql://<user>:<password>@postgres:5432/<db>`, with the same values.
+- `VPS_REDIS_HOST` (variable): `redis`. `REDIS_PASSWORD` and `REDIS_USERNAME` are left out of the VPS's `.env` in this mode: its Redis is reachable only from the API's container and has no password.
 
 Postgres reads its user and password only when the volume is first created; changing them later doesn't change the database.
 
@@ -197,10 +197,10 @@ The deploy reads the same environment as `production.yml` (Settings → Environm
 What keeps the two apart:
 
 - `production.yml` never sends a name that starts with `VPS_` to Render, so the SSH key and the other VPS settings stay in GitHub.
-- The VPS's `.env` never gets names that start with `RENDER_` (the Render API key and service id).
-- A value the VPS needs that differs from Render's goes in as `VPS_OVERRIDE_<NAME>`: it replaces `<NAME>` in the VPS's `.env` and Render never sees it.
+- The workflow lists each key it writes to `.env` by name (step "Build the .env" in `deploy-vps.yml`), so nothing else in `production` reaches the VPS.
+- For the database, Redis and `JOBS_ENABLED` keys, `VPS_<NAME>` wins over `<NAME>` on the VPS, so it can differ from Render's. The Postgres settings for the VPS are `VPS_POSTGRES_*` only.
 
-One thing this can't separate: the deploy job can read every secret in `production`, including `RENDER_API_KEY`, and `production.yml` can read `VPS_SSH_KEY`. Neither workflow uses or prints the other's, but anyone who can change a workflow on a branch that's allowed to deploy could. A deployment branch rule limiting `production` to `main` keeps that to reviewed code.
+One thing this can't separate: any workflow that uses `production` could read every secret in it. The VPS deploy only reads the names it lists, and `production.yml` hands `VPS_SSH_KEY` to nothing, but anyone who can change a workflow on a branch that's allowed to deploy could change that. A deployment branch rule limiting `production` to `main` keeps that to reviewed code.
 
 Recommended under "Deployment branches and tags": only `main`.
 
@@ -216,14 +216,14 @@ Recommended under "Deployment branches and tags": only `main`.
 | `VPS_APP_DIR` | variable | no | Default `/opt/pos-api` |
 | `VPS_API_PORT` | variable | no | Port on the VPS's loopback that Nginx proxies to, default `10000` |
 | `VPS_RUN_DATABASES` | variable | no | `false` (default) uses the databases in `DATABASE_URL` and `REDIS_HOST`; `true` runs Postgres and Redis on the VPS |
-| `VPS_ENV_EXCLUDE` | variable | no | Comma-separated names to keep out of `.env` (for example repository or organization secrets that aren't for the API) |
-| `VPS_OVERRIDE_<NAME>` | either | no | Replaces `<NAME>` in the VPS's `.env` only; Render never gets it |
+| `VPS_DATABASE_URL`, `VPS_REDIS_HOST`, `VPS_REDIS_PORT`, `VPS_REDIS_USERNAME`, `VPS_REDIS_PASSWORD`, `VPS_JOBS_ENABLED` | either | no | Used on the VPS in place of the same name without `VPS_` |
+| `VPS_POSTGRES_PASSWORD`, `VPS_POSTGRES_USER`, `VPS_POSTGRES_DB` | either | with `VPS_RUN_DATABASES=true` | Postgres on the VPS |
 
-None of these go into `.env` under their own names, and none go to Render: names starting with `VPS_`, `RENDER_` or `ACTIONS_` never do.
+None of the `VPS_` names go to Render.
 
 ### The API's env vars (go into `.env`)
 
-Every other secret and variable the deploy job can see goes into `/opt/pos-api/.env` (mode 600), one `KEY=value` per line, with each `VPS_OVERRIDE_<NAME>` replacing `<NAME>`. Add sensitive ones as **secrets**, the rest as **variables**. A value can't contain a line break, can't point at `localhost` (inside the container that's the container itself), and `PORT` is ignored (the container always uses 10000).
+These are the keys the workflow writes to `/opt/pos-api/.env` (mode 600), one `KEY=value` per line, each from the secret or the variable of that name, whichever is set. Ones left empty are left out. Add sensitive ones as **secrets**, the rest as **variables**. A value can't contain a line break or point at `localhost` (inside the container that's the container itself). The container always listens on 10000, so `PORT` isn't written. To add a key the API starts reading, add a `DOTENV_<NAME>` line to the step.
 
 | Name | Type | Required | Notes |
 |---|---|---|---|
@@ -232,8 +232,8 @@ Every other secret and variable the deploy job can see goes into `/opt/pos-api/.
 | `REDIS_PORT` | variable | no | Default 6379 |
 | `REDIS_PASSWORD` | secret | no | Only for a Redis elsewhere |
 | `REDIS_USERNAME` | variable | no | Default `default` |
-| `POSTGRES_PASSWORD` | secret | when `VPS_RUN_DATABASES` is true | As `VPS_OVERRIDE_POSTGRES_PASSWORD`; letters and digits |
-| `POSTGRES_USER`, `POSTGRES_DB` | variable | no | As overrides; default `postgres` |
+| `POSTGRES_PASSWORD` | secret | when `VPS_RUN_DATABASES` is true | Set as `VPS_POSTGRES_PASSWORD`; letters and digits |
+| `POSTGRES_USER`, `POSTGRES_DB` | variable | no | Set as `VPS_POSTGRES_USER`, `VPS_POSTGRES_DB`; default `postgres` |
 | `ACCESS_TOKEN_SECRET` | secret | yes | `node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"` |
 | `REFRESH_TOKEN_SECRET` | secret | yes | Same, a different value |
 | `ACCESS_TOKEN_EXPIRY`, `REFRESH_TOKEN_EXPIRY` | variable | no | Default `15m`, `7d` |
@@ -254,7 +254,7 @@ Every other secret and variable the deploy job can see goes into `/opt/pos-api/.
 
 Only the seed scripts read `STORE_NAME`, `ADMIN_*`, `DEMO_PASSWORD`, `PLATFORM_ADMIN_EMAIL/PASSWORD/NAME`, `SEED_USER_*` and `TEST_DATABASE_URL`; the running API doesn't need them. `NODE_ENV` is set to `production` by the compose file.
 
-The deploy fails before touching the VPS if `DATABASE_URL`, `REDIS_HOST`, `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET` or `CORS_ORIGIN` (and `POSTGRES_PASSWORD` when the databases run on the VPS) is missing. The run's log lists the names that went into `.env`, never the values.
+The deploy fails before touching the VPS if `DATABASE_URL`, `REDIS_HOST`, `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET` or `CORS_ORIGIN` (and `VPS_POSTGRES_PASSWORD` when the databases run on the VPS) is missing. The run's log lists the names that went into `.env`, never the values.
 
 ### The image on ghcr.io
 
@@ -277,4 +277,4 @@ docker compose --env-file compose.env --profile db restart api
 
 ## While Render is still running
 
-`ci.yml`, `production.yml` and Render's own auto-deploy keep working as before, so a push to `main` deploys to both until you turn Render's auto-deploy off. While both share one database, both run migrations against it on deploy (harmless: the second is a no-op), and both run the nightly jobs, so set `VPS_OVERRIDE_JOBS_ENABLED=false` on one of them until Render is switched off. If the VPS runs its own Postgres, the two have separate data: which one people use depends on the API URL pos-web points at. Each push to `main` also runs CI twice (once in CI, once as the first stage here).
+`ci.yml`, `production.yml` and Render's own auto-deploy keep working as before, so a push to `main` deploys to both until you turn Render's auto-deploy off. While both share one database, both run migrations against it on deploy (harmless: the second is a no-op), and both run the nightly jobs, so set `VPS_JOBS_ENABLED=false` on one of them until Render is switched off. If the VPS runs its own Postgres, the two have separate data: which one people use depends on the API URL pos-web points at. Each push to `main` also runs CI twice (once in CI, once as the first stage here).
